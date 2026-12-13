@@ -1,0 +1,14 @@
+Jumping-Forge
+Copyright 2026 JumpingLabs / h1neolzr7f
+
+This product includes clean-room Apache-2.0 implementations of GGUF I/O, Pareto MCKP DP
+quantization planning, scalar K-Quant grid refinement, VSD-MTP speculative alignment,
+and iso-byte KLD benchmarking.
+
+Third-Party Format & Test Reference Attributions
+------------------------------------------------
+- llama.cpp / ggml (MIT License, Copyright (c) 2023-2026 The ggml authors):
+  The `block_q2_K` and `block_q3_K` binary struct layouts and scalar reference
+  dequantization test vectors in `tests/test_kquant_refine.py` conform to the public
+  MIT-licensed GGML K-Quant specification (`ggml/src/ggml-common.h` and
+  `ggml/src/ggml-quants.c` from https://github.com/ggml-org/llama.cpp).

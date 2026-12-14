@@ -7,9 +7,10 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![CI](https://github.com/h1neolzr7f/jumping-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/h1neolzr7f/jumping-forge/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25171690.svg)](https://doi.org/10.5281/zenodo.25171690)
 [![Hugging Face Models](https://img.shields.io/badge/Hugging%20Face-master--is--six-FFD21E.svg)](https://huggingface.co/master-is-six)
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [技术预印本 (PDF)](paper/main.pdf) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25171690)
 
 </div>
 
@@ -67,6 +68,34 @@ flowchart LR
 
 ---
 
+## 真卡稀疏 MoE 等字节实测战报（`Qwen3-30B-A3B`, 128 专家）
+
+在 128 专家稀疏 MoE 架构上（稀疏专家占去绝大部分字节、而注意力/词表/边界层主导 KL 敏感度），**零样本纯先验 `AutoKL-DP`** 在真实上游 `llama.cpp` 上展现出巨大等字节红利（`unsloth/Qwen3-30B-A3B-GGUF` `Q8_0` 源 + `imatrix_unsloth.dat`，`--allow-requantize`，`32 chunks × 512 tokens`，健康参考 `Q8_0` PPL：WikiText-2 `7.664`、独立 FineWeb-Edu `#400+` `8.026`）：
+
+- **3D MoE 位精确编解码验证**：抽样验证 **24** 个 3D MoE 张量（`12 Q2_K + 12 Q3_K`，全模型共 `144` 个：`96 Q2_K + 48 Q3_K`）均通过 `pack(unpack(raw)) == raw` 逐比特无损校验。
+- **`AutoKL-DP` 规划配方**（`11.25 GB`，比 Uniform `Q2_K` **还小 `-0.04%`**）：`output_head=Q6_K`, `token_embd=Q6_K`, `attn_out=Q5_K`, `attn_qkv=Q4_K`, `moe_routed_boundary=IQ3_S`, `moe_routed_middle=Q2_K`（0 正则冲突）。*注：Qwen3-30B-A3B 各变体共用公开第三方 `imatrix_unsloth.dat`（无法独立证明其与 WikiText-2 零重叠，FineWeb-Edu `#400+` 提供统一留出对比）。*
+
+![Qwen3-30B-A3B MoE WikiText-2 Iso-Byte Arena](assets/qwen3_30b_moe_wt2_arena.svg)
+
+![Qwen3-30B-A3B MoE FineWeb-Edu Iso-Byte Arena](assets/qwen3_30b_moe_fineweb_arena.svg)
+
+| 评测基准 | 方案 | 体积 (GB) | 体积差 | Mean KLD ± SE ↓ | Δ KLD | P99 KLD ↓ | P99.9 KLD ↓ | Same Top-1 ↑ | PPL ↓ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **WikiText-2 test** | 基线 Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.1959 ± 0.0052` | +0.00% | 2.2190 | 5.7608 | 83.09% | 8.574 |
+| (`Q8_0` PPL `7.664`) | 基线 Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2235 ± 0.0057` | +14.09% | 2.3055 | 5.9006 | 81.64% | 8.605 |
+| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1363 ± 0.0042`** | **`-30.42%`** (`z=8.93σ`) | **1.5148** (`-31.74%`) | **5.2175** | **86.41%** (`+3.32pp`) | **8.152** |
+| **FineWeb-Edu `#400+`** | 基线 Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.2374 ± 0.0080` | +0.00% | 3.9453 | 8.4829 | 82.89% | 10.075 |
+| (`Q8_0` PPL `8.026`) | 基线 Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2642 ± 0.0082` | +11.28% | 4.3150 | **6.9512** | 81.65% | 10.106 |
+| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1785 ± 0.0069`** | **`-24.82%`** (`z=5.58σ`) | **3.0904** (`-21.67%`) | 7.8688 | **85.31%** (`+2.41pp`) | **9.257** |
+
+*原始审计 JSON：[benchmarks/qwen3_30b_moe_isobyte.json](benchmarks/qwen3_30b_moe_isobyte.json)，复现脚本：[`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py)。注：极端孤立 `Max KLD` 略有微升（WikiText-2 `7.59 → 9.28`、FineWeb-Edu `10.40 → 12.99`），但 Mean / P99 / P99.9 KLD、Same Top-1 与 PPL 全线大胜（在 `-0.04%` 更小体积下直接抹平了 `46.4%` 的 WikiText-2 `Q2_K → Q8_0` 困惑度落差）。*
+
+### 跨架构系统案例：`ne0 % 256` 块对齐回退建模（`Gemma-4-26B-A4B`）
+
+在 `master-is-six/Jumping-Omni-Gemma-4-26B-A4B-Uncensored-GGUF`（128 专家 MoE，`ffn_down_exps.weight` 的 `ne0 = 704` 可被 32 整除但不可被 `QK_K = 256` 整除）上，上游 `llama-quantize` 会将 K-Quant/IQ 静默升档回退为 `IQ4_NL`（`4.50 bpw`）。未建模块对齐的 DP 规划器会多撑出 **`+12.28%`**（`11.88 GB`，被 `IsoByte-Arena` 自动拦截为 `BLOAT`）；加入逐张量 `ne0 % 256` 回退建模后，实际体积误差降至 **`-0.009%`**（`10.5818 GB` vs 基线 `10.5827 GB`，详见 [benchmarks/gemma4_26b_ne0_alignment.json](benchmarks/gemma4_26b_ne0_alignment.json)）。
+
+---
+
 ## 核心工程发现：为什么朴素 Hessian 精修会在严格跨域下反噬？
 
 研发过程中我们执行了严格的跨域消融实验，暴露出传统 GPTQ 式标量加性岭阻尼（`H + 0.05 · mean(diag(H)) · I`）在 SwiGLU / Gated DeltaNet 架构（`Qwen3.5-9B`）上的隐蔽失效模式：
@@ -79,7 +108,7 @@ flowchart LR
 
 *上述开发期消融可通过 `scripts/run_cloud_9b_gate.py` 配合 `JF_DIAG_SHRINK=0 JF_MAX_Q_STEP=-1 JF_POLISH_SCALES={0,1}` 与默认参数（`JF_DIAG_SHRINK=0.25 JF_MAX_Q_STEP=1 JF_POLISH_SCALES=0`）直接复现。*
 
-**根因解析**：SwiGLU `ffn_down` 输入激活的跨通道方差跨越 `10,000×`。标量加性阻尼对离群通道几乎 0 正则（`99.97%` 未收缩），导致无约束坐标下降狂跳 `±2..±3` 量化档位死记校准域局部相关性——同域测试（WikiText-2 train → test）看似 `-14.98%`，一到严格跨域却反退 `+2.30%`。
+**根因解析**：SwiGLU `ffn_down` 输入激活的跨通道方差跨越 `10,000×`。标量加性阻尼对离群通道几乎 0 正则（`99.995%` 未收缩），导致无约束坐标下降狂跳 `±2..±3` 量化档位死记校准域局部相关性——同域测试（WikiText-2 train → test）看似 `-14.98%`，一到严格跨域却反退 `+2.30%`。
 
 改为**尺度不变 Ledoit-Wolf 对角收缩**（`H_reg = (1 - s) H + s diag(H) + λ I`，默认 `s = 0.25`）并叠加 **AdaRound / BRECQ `±1` 信赖域约束**（`|q - q_init| <= 1`，默认锚定 `llama-quantize --imatrix` 缩放因子）后，彻底消灭了零空间过拟合，使严格 OOD WikiText-2 从 `+2.30%` 退化一举反转为 **`-6.64%` KLD / `-8.21%` P99 / `+0.54pp` Top-1**，同时在独立留出 FineWeb-Edu 上拿下 **`-9.65%` KLD / `+1.04pp` Top-1**。
 
@@ -87,7 +116,7 @@ flowchart LR
 > **诚实边界与使用须知**
 > 1. **极端孤立尾部分位**：Mean KLD、P99 KLD、Same-Top-1 与 PPL 在两套基准上均以 0 字节增量一致改善，但极端孤立点略有微升（WikiText-2 `99.9% KLD` `3.67 → 4.86`；FineWeb-Edu `Max KLD` `9.09 → 9.85`）。
 > 2. **专注标量 K-Quant（不含矢量 IQ 码本）**：`KQuant-Refine` 原生面向 `llama.cpp` 位精确标量 `block_q2_K`（`84B/256w`）与 `block_q3_K`（`110B/256w`）；矢量码本 `IQ1_*` / `IQ2_*` / `IQ3_*` 不在 `KQuant-Refine` 范围内，而由 `AutoKL-DP` 调度上游 `llama-quantize --imatrix` 生成。
-> 3. **`AutoKL-DP` 纯先验 vs 实测敏感度 / MoE**：在 Dense 9B 纯先验模式下，`AutoKL-DP` 在 FineWeb-Edu 上以 `-0.23%` 更小体积四项全胜基线（`-0.69%` KLD / `-5.07%` P99 / `+0.61pp` Top-1 / PPL `10.625`），而在 WikiText-2 上因保护 248K `token_embd`（`+227 MiB`）与 `blk.32` MTP（`+16 MiB`）换取了更低 PPL/P99/Max KLD（Mean KLD `+3.16%`）。其最大红利在于接入实测 `--kl-profile-json` 或用于 35B+ 稀疏 MoE 混合精度分配（MoE 真卡基准后续补齐）。
+> 3. **`AutoKL-DP` Dense vs 稀疏 MoE**：在 Dense 9B 纯先验模式下，`AutoKL-DP` 在 FineWeb-Edu 上以 `-0.23%` 更小体积四项全胜基线（`-0.69%` KLD / `-5.07%` P99 / `+0.61pp` Top-1 / PPL `10.625`），而在 WikiText-2 上因保护 248K `token_embd`（`+227 MiB`）与 `blk.32` MTP（`+16 MiB`）换取了更低 PPL/P99/Max KLD（Mean KLD `+3.16%`）。在 30.5B 稀疏 MoE（`Qwen3-30B-A3B`）上，同一套零样本先验规划器在 `-0.04%` 更小体积下直接拿下 **`-30.42%` WikiText-2 KLD / `-24.82%` FineWeb-Edu KLD**。
 > 4. **零旋转铁律**：严禁在 `llama-quantize --imatrix` 前施加全局 Hadamard 旋转——标准 `llama.cpp` K-Quant 依赖轴对齐的 `imatrix` 统计特性。
 
 ---
@@ -133,7 +162,21 @@ Jumping-Forge 诞生并持续服务于我们在 Hugging Face 开源的 **Jumping
 
 ---
 
-## 开源协议与致谢
+## 引用与开源协议
+
+如果您在研究或工程中使用了 Jumping-Forge 或其跨域量化发现，欢迎引用我们的 Zenodo 技术预印本（[`10.5281/zenodo.25171690`](https://doi.org/10.5281/zenodo.25171690)）：
+
+```bibtex
+@misc{litangking2026jumpingforge,
+  title   = {Jumping-Forge: Scale-Invariant Trust-Region K-Quant Refinement and Iso-Byte Pareto Compilation for Post-Trained Dense and MoE LLMs},
+  author  = {litangking},
+  year    = {2026},
+  month   = dec,
+  version = {1.1.0},
+  doi     = {10.5281/zenodo.25171690},
+  url     = {https://doi.org/10.5281/zenodo.25171690}
+}
+```
 
 - 采用 **Apache-2.0** 协议开源，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 - 全量洁净室自研，未复制任何无开源许可证第三方量化工具代码；`block_q2_K` / `block_q3_K` 二进制布局与标量参考测试向量严格对齐上游 MIT 协议的 [`llama.cpp`](https://github.com/ggml-org/llama.cpp) 公开规范（已在 [NOTICE](NOTICE) 注明）。

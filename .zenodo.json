@@ -1,0 +1,40 @@
+{
+  "title": "Jumping-Forge: Scale-Invariant Trust-Region K-Quant Refinement and Iso-Byte Pareto Compilation for Post-Trained Dense and MoE LLMs",
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "publication_date": "2026-12-14",
+  "version": "1.1.0",
+  "creators": [
+    {
+      "name": "litangking",
+      "affiliation": "Litang Academic Club (JumpingLabs)",
+      "orcid": "0009-0004-8721-354X"
+    }
+  ],
+  "description": "<p>We present <strong>Jumping-Forge</strong>, an open-source (Apache-2.0), clean-room compiler and strict iso-byte evaluation suite for deploying post-trained Dense, Hybrid SSM/DeltaNet, and Sparse Mixture-of-Experts (MoE) large language models into low-VRAM <code>llama.cpp</code> GGUF runtimes.</p><p><strong>Key Contributions:</strong> (1) <strong>KQuant-Refine</strong>, a bit-exact <code>block_q2_K</code> and <code>block_q3_K</code> binary codec and GPU/CPU blocked Hessian refiner that exposes and fixes an out-of-domain failure mode of standard additive ridge damping on SwiGLU/Gated-DeltaNet activations via scale-invariant Ledoit-Wolf diagonal shrinkage and an AdaRound/BRECQ trust-region bound (<code>|q - q_init| &lt;= 1</code>), improving strict out-of-domain WikiText-2 KLD by -6.64% and disjoint FineWeb-Edu KLD by -9.65% at zero extra bytes on Qwen3.5-9B; (2) <strong>AutoKL-DP</strong>, an architecture-agnostic GGUF topology parser with block-alignment (<code>ne0 % 256</code>) fallback modeling, exact Pareto MCKP DP bit allocation, and first-match verified <code>llama-quantize</code> regex emission achieving -30.42% WikiText-2 KLD and -24.82% FineWeb-Edu KLD at -0.04% smaller size on 128-expert Qwen3-30B-A3B and reducing Gemma-4-26B-A4B ne0=704 size bloat from +12.28% to -0.009%; (3) <strong>IsoByte-Arena</strong>, an upper-bounded <code>&lt;= +0.50%</code> fairness gate; and (4) <strong>VSD-MTP</strong>, an auxiliary unit-verified SHA-256 frozen-backbone speculative MTP tamper guard and sorting-free 2-draft Truncated-LP verifier.</p>",
+  "access_right": "open",
+  "license": "cc-by-4.0",
+  "keywords": [
+    "LLM quantization",
+    "GGUF",
+    "llama.cpp",
+    "Mixture-of-Experts",
+    "Ledoit-Wolf shrinkage",
+    "trust-region rounding",
+    "multiple-choice knapsack",
+    "speculative decoding"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/h1neolzr7f/jumping-forge",
+      "relation": "isSupplementedBy",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://huggingface.co/master-is-six",
+      "relation": "references",
+      "scheme": "url"
+    }
+  ],
+  "notes": "Clean-room Apache-2.0 companion code release: https://github.com/h1neolzr7f/jumping-forge (v1.1.0). All empirical benchmarks were executed end-to-end on upstream llama.cpp with strict iso-byte verification and explicit scope/caveat disclosure. Zenodo preprint timestamped prior to OpenReview double-blind submission."
+}

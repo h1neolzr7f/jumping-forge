@@ -1,0 +1,53 @@
+{
+  "model": "master-is-six/Jumping-Omni-Gemma-4-26B-A4B-Uncensored-GGUF",
+  "note": "Byte-budget and 3D MoE codec case study only. KLD metrics on Gemma-4-26B-A4B were explicitly excluded after our sanity audit detected an upstream non-Flash-Attention llama-perplexity kernel bug (Q8_0 reference PPL=8949).",
+  "topology": {
+    "architecture": "gemma4",
+    "num_backbone_layers": 30,
+    "has_moe": true,
+    "tied_embeddings": true,
+    "role_counts": {
+      "norm_or_bias": 362,
+      "token_embd": 1,
+      "attn_qkv": 85,
+      "attn_out": 30,
+      "dense_ffn_boundary": 18,
+      "moe_routed_boundary": 12,
+      "moe_router": 30,
+      "dense_ffn_middle": 72,
+      "moe_routed_middle": 48
+    },
+    "role_params": {
+      "norm_or_bias": 700702,
+      "token_embd": 738197504,
+      "attn_qkv": 706478080,
+      "attn_out": 403701760,
+      "dense_ffn_boundary": 107053056,
+      "moe_routed_boundary": 4567597056,
+      "moe_router": 10813440,
+      "dense_ffn_middle": 428212224,
+      "moe_routed_middle": 18270388224
+    }
+  },
+  "moe_3d_codec_verified": {
+    "q2_k_3d_tensors_total": 30,
+    "q3_k_3d_tensors_total": 0,
+    "q2_k_3d_sampled_verified": 12,
+    "q3_k_3d_sampled_verified": 0,
+    "bit_exact_roundtrip_pass": true
+  },
+  "baseline_q2_k_bytes": 10582739328,
+  "unaware_ne0_autokl_bytes": 11882571136,
+  "unaware_ne0_delta_pct": 12.2826,
+  "aware_ne0_autokl_bytes": 10581764992,
+  "aware_ne0_delta_pct": -0.0092,
+  "aware_ne0_assignments": {
+    "token_embd": "Q4_K",
+    "attn_out": "Q4_K",
+    "attn_qkv": "Q3_K",
+    "moe_routed_boundary": "IQ3_XXS",
+    "moe_routed_middle": "IQ2_S",
+    "dense_ffn_boundary": "IQ3_S",
+    "dense_ffn_middle": "Q2_K"
+  }
+}

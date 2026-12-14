@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use Jumping-Forge or its empirical quantization findings, please cite this work."
+title: "Jumping-Forge: Scale-Invariant Trust-Region K-Quant Refinement and Iso-Byte Pareto Compilation for Post-Trained Dense and MoE LLMs"
+type: software
+version: "1.1.0"
+date-released: "2026-12-14"
+doi: "10.5281/zenodo.25171690"
+license: Apache-2.0
+repository-code: "https://github.com/h1neolzr7f/jumping-forge"
+url: "https://github.com/h1neolzr7f/jumping-forge"
+authors:
+  - family-names: "litangking"
+    affiliation: "Litang Academic Club (JumpingLabs)"
+    orcid: "https://orcid.org/0009-0004-8721-354X"
+keywords:
+  - large language models
+  - quantization
+  - GGUF
+  - llama.cpp
+  - mixture of experts
+  - Ledoit-Wolf shrinkage
+  - speculative decoding
+  - multiple-choice knapsack

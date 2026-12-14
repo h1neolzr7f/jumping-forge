@@ -10,3 +10,11 @@ build/
 *.safetensors
 .venv/
 cloud_artifacts/
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/main_anonymous.*
+openreview_submission/
+reports/zenodo_draft.json

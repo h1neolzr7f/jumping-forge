@@ -9,7 +9,7 @@ Four integrated engines in one Apache-2.0 toolkit:
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from .autokl_dp import (
     AutoKLPlan,

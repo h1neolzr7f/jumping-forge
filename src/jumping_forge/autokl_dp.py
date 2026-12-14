@@ -120,6 +120,7 @@ class ClassifiedTensor:
     current_type: str
     vram_resident: bool
     quantizable: bool
+    ne0: int = 0
 
 
 @dataclass(frozen=True)
@@ -359,6 +360,7 @@ def inspect_gguf_topology(
             current_type=info.type_name,
             vram_resident=vram_res,
             quantizable=quantizable,
+            ne0=int(info.dims[0]) if info.dims else 0,
         )
         classified.append(ct)
         role_counts[role] = role_counts.get(role, 0) + 1
@@ -382,11 +384,49 @@ def inspect_gguf_topology(
     return summary, classified
 
 
-def _tier_bytes_for_numel(numel: int, tier: str) -> int:
+def _effective_ggml_type_for_ne0(ne0: int, tier: str) -> tuple[GGMLType, float]:
+    """Model upstream llama.cpp block-alignment fallback when `ne0` is not divisible by `QK_K=256`.
+
+    For example, Gemma-4-26B-A4B `ffn_down_exps.weight` has `ne0=704` (`704 % 256 != 0`), so
+    `llama-quantize` promotes K-Quant/IQ requests to 32-element block types (`IQ4_NL` / `Q5_0` / `Q8_0`).
+    """
     gtype = TIER_TO_GGML_TYPE[tier]
+    blk_elems, _ = GGML_TYPE_TRAITS[gtype]
+    if ne0 > 0 and ne0 % blk_elems != 0:
+        if ne0 % 32 == 0:
+            if tier == "Q6_K":
+                return GGMLType.Q8_0, 8.50
+            if tier == "Q5_K":
+                return GGMLType.Q5_0, 5.50
+            return GGMLType.IQ4_NL, 4.50
+        return GGMLType.F16, 16.0
+    return gtype, TIER_EFFECTIVE_BPW[tier]
+
+
+def _tier_bytes_for_numel(numel: int, tier: str, ne0: int = 0) -> int:
+    gtype, _ = _effective_ggml_type_for_ne0(ne0, tier)
     blk_elems, blk_bytes = GGML_TYPE_TRAITS[gtype]
     blocks = (numel + blk_elems - 1) // blk_elems
     return blocks * blk_bytes
+
+
+def _default_kl_curve_items(
+    role: str,
+    items: Sequence[ClassifiedTensor],
+    candidate_tiers: Sequence[str],
+    decay_alpha: float = 1.15,
+) -> dict[str, float]:
+    """Additive rate-distortion prior accounting for per-tensor `ne0` block-alignment fallbacks."""
+    prior = ROLE_SENSITIVITY_PRIOR.get(role, 1.0)
+    out: dict[str, float] = {}
+    for tier in candidate_tiers:
+        total_kl = 0.0
+        for c in items:
+            _, eff_bpw = _effective_ggml_type_for_ne0(c.ne0, tier)
+            scale = prior * (max(c.numel, 1) / 1e9)
+            total_kl += float(scale * (2.0 ** (-decay_alpha * eff_bpw)))
+        out[tier] = total_kl
+    return out
 
 
 def _default_kl_curve(
@@ -530,7 +570,10 @@ def build_groups_from_topology(
         layers = tuple(sorted({c.layer_idx for c in items if c.layer_idx is not None}))
         names = tuple(c.name for c in items)
         tiers = _role_allowed_tiers(role, protect_boundaries=protect_boundaries)
-        bytes_map = {t: _tier_bytes_for_numel(numel, t) for t in tiers}
+        bytes_map = {
+            t: sum(_tier_bytes_for_numel(c.numel, t, ne0=c.ne0) for c in items)
+            for t in tiers
+        }
 
         if empirical_kl_overrides and gid in empirical_kl_overrides:
             kl_map = {
@@ -539,11 +582,11 @@ def build_groups_from_topology(
                 if t in empirical_kl_overrides[gid]
             }
             if len(kl_map) != len(tiers):
-                fallback = _default_kl_curve(role, numel, tiers)
+                fallback = _default_kl_curve_items(role, items, tiers)
                 fallback.update(kl_map)
                 kl_map = fallback
         else:
-            kl_map = _default_kl_curve(role, numel, tiers)
+            kl_map = _default_kl_curve_items(role, items, tiers)
 
         groups.append(
             TensorGroupSpec(

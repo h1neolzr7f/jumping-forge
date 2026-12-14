@@ -1,0 +1,322 @@
+{
+  "model": "unsloth/Qwen3-30B-A3B-GGUF",
+  "source_gguf": "Qwen3-30B-A3B-Q8_0.gguf",
+  "imatrix": "imatrix_unsloth.dat",
+  "requantized_from_q8_0": true,
+  "elapsed_sec": 664.7,
+  "topology": {
+    "architecture": "qwen3moe",
+    "num_backbone_layers": 48,
+    "has_moe": true,
+    "tied_embeddings": false,
+    "role_counts": {
+      "output_head": 1,
+      "norm_or_bias": 193,
+      "token_embd": 1,
+      "attn_qkv": 144,
+      "attn_out": 48,
+      "moe_routed_boundary": 30,
+      "moe_router": 48,
+      "moe_routed_middle": 114
+    },
+    "role_params": {
+      "output_head": 311164928,
+      "norm_or_bias": 210944,
+      "token_embd": 311164928,
+      "attn_qkv": 503316480,
+      "attn_out": 402653184,
+      "moe_routed_boundary": 6039797760,
+      "moe_router": 12582912,
+      "moe_routed_middle": 22951231488
+    }
+  },
+  "moe_3d_codec_verified": {
+    "q2_k_3d_tensors_total": 96,
+    "q3_k_3d_tensors_total": 48,
+    "q2_k_3d_sampled_verified": 12,
+    "q3_k_3d_sampled_verified": 12,
+    "bit_exact_roundtrip_pass": true
+  },
+  "autokl_plan": {
+    "architecture": "qwen3moe",
+    "target_vram_gib": 10.485,
+    "planned_vram_gib": 10.481,
+    "total_quantizable_params": 30519328768,
+    "effective_bpw": 2.9499,
+    "total_expected_kl": 3.646897,
+    "assignments": {
+      "output_head": "Q6_K",
+      "token_embd": "Q6_K",
+      "attn_out": "Q5_K",
+      "attn_qkv": "Q4_K",
+      "moe_routed_boundary": "IQ3_S",
+      "moe_routed_middle": "Q2_K"
+    },
+    "group_bytes": {
+      "output_head": 255252480,
+      "token_embd": 255252480,
+      "attn_out": 276824064,
+      "attn_qkv": 283115520,
+      "moe_routed_boundary": 2595225600,
+      "moe_routed_middle": 7530872832
+    },
+    "group_kl": {
+      "output_head": 0.029952,
+      "token_embd": 0.013312,
+      "attn_out": 0.021094,
+      "attn_qkv": 0.048762,
+      "moe_routed_boundary": 0.701917,
+      "moe_routed_middle": 2.831859
+    },
+    "llama_quantize_args": [
+      "--output-tensor-type",
+      "q6_k",
+      "--tensor-type",
+      "^(?:output\\.weight)$=q6_k",
+      "--token-embedding-type",
+      "q6_k",
+      "--tensor-type",
+      "^(?:token_embd\\.weight)$=q6_k",
+      "--tensor-type",
+      "^blk\\.(?:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47)\\.(?:attn_output\\.weight)$=q5_k",
+      "--tensor-type",
+      "^blk\\.(?:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47)\\.(?:attn_k\\.weight|attn_q\\.weight|attn_v\\.weight)$=q4_k",
+      "--tensor-type",
+      "^blk\\.(?:0|1|2|3|4|43|44|45|46|47)\\.(?:ffn_down_exps\\.weight|ffn_gate_exps\\.weight|ffn_up_exps\\.weight)$=iq3_s",
+      "--tensor-type",
+      "^blk\\.(?:5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42)\\.(?:ffn_down_exps\\.weight|ffn_gate_exps\\.weight|ffn_up_exps\\.weight)$=q2_k",
+      "Q4_K_M"
+    ],
+    "warnings": []
+  },
+  "raw_metrics": {
+    "wikitext2_test": {
+      "baseline_q2_k": {
+        "mean_kld": 0.195886,
+        "se_kld": 0.005182,
+        "max_kld": 7.587289,
+        "p99_kld": 2.218989,
+        "p999_kld": 5.760776,
+        "same_top1_pct": 83.088,
+        "ppl": 8.573765,
+        "base_ppl": 7.66361
+      },
+      "autokl_dp": {
+        "mean_kld": 0.136296,
+        "se_kld": 0.004199,
+        "max_kld": 9.283408,
+        "p99_kld": 1.514778,
+        "p999_kld": 5.217546,
+        "same_top1_pct": 86.409,
+        "ppl": 8.151521,
+        "base_ppl": 7.66361
+      },
+      "baseline_iq2_m": {
+        "mean_kld": 0.223479,
+        "se_kld": 0.005655,
+        "max_kld": 8.672911,
+        "p99_kld": 2.305524,
+        "p999_kld": 5.900577,
+        "same_top1_pct": 81.642,
+        "ppl": 8.605283,
+        "base_ppl": 7.66361
+      }
+    },
+    "fineweb_heldout": {
+      "baseline_q2_k": {
+        "mean_kld": 0.237367,
+        "se_kld": 0.007976,
+        "max_kld": 10.395739,
+        "p99_kld": 3.945301,
+        "p999_kld": 8.482925,
+        "same_top1_pct": 82.892,
+        "ppl": 10.075038,
+        "base_ppl": 8.026041
+      },
+      "autokl_dp": {
+        "mean_kld": 0.178454,
+        "se_kld": 0.006904,
+        "max_kld": 12.992485,
+        "p99_kld": 3.090354,
+        "p999_kld": 7.868826,
+        "same_top1_pct": 85.306,
+        "ppl": 9.257132,
+        "base_ppl": 8.026041
+      },
+      "baseline_iq2_m": {
+        "mean_kld": 0.26415,
+        "se_kld": 0.008194,
+        "max_kld": 10.380766,
+        "p99_kld": 4.31497,
+        "p999_kld": 6.951207,
+        "same_top1_pct": 81.654,
+        "ppl": 10.106245,
+        "base_ppl": 8.026041
+      }
+    }
+  },
+  "arena_wikitext2": {
+    "title": "Jumping-Forge · Qwen3-30B-A3B MoE WikiText-2 Iso-Byte Arena",
+    "max_size_delta_pct": 0.5,
+    "baseline": {
+      "name": "Baseline Uniform Q2_K (imatrix)",
+      "size_bytes": 11258610208,
+      "size_gb": 11.259,
+      "mean_kld": 0.195886,
+      "se_kld": 0.005182,
+      "p99_kld": 2.218989,
+      "max_kld": 7.587289,
+      "same_top1_pct": 83.088,
+      "ppl": 8.5738,
+      "mtp_accept_pct": null,
+      "tok_per_sec": null,
+      "anti_loop_pass": null,
+      "tool_json_pass": null
+    },
+    "winner": "Jumping-Forge AutoKL-DP (MoE)",
+    "warnings": [],
+    "results": [
+      {
+        "name": "Baseline Uniform Q2_K (imatrix)",
+        "size_bytes": 11258610208,
+        "size_gb": 11.259,
+        "mean_kld": 0.195886,
+        "se_kld": 0.005182,
+        "p99_kld": 2.218989,
+        "max_kld": 7.587289,
+        "same_top1_pct": 83.088,
+        "ppl": 8.5738,
+        "mtp_accept_pct": null,
+        "tok_per_sec": null,
+        "anti_loop_pass": null,
+        "tool_json_pass": null,
+        "size_delta_pct": 0.0,
+        "isobyte_pass": true,
+        "kld_delta_pct_vs_baseline": 0.0,
+        "top1_delta_pp_vs_baseline": 0.0
+      },
+      {
+        "name": "Jumping-Forge AutoKL-DP (MoE)",
+        "size_bytes": 11253688864,
+        "size_gb": 11.254,
+        "mean_kld": 0.136296,
+        "se_kld": 0.004199,
+        "p99_kld": 1.514778,
+        "max_kld": 9.283408,
+        "same_top1_pct": 86.409,
+        "ppl": 8.1515,
+        "mtp_accept_pct": null,
+        "tok_per_sec": null,
+        "anti_loop_pass": null,
+        "tool_json_pass": null,
+        "size_delta_pct": -0.0437,
+        "isobyte_pass": true,
+        "kld_delta_pct_vs_baseline": -30.421,
+        "top1_delta_pp_vs_baseline": 3.321
+      },
+      {
+        "name": "Baseline Uniform IQ2_M (imatrix)",
+        "size_bytes": 10169508384,
+        "size_gb": 10.17,
+        "mean_kld": 0.223479,
+        "se_kld": 0.005655,
+        "p99_kld": 2.305524,
+        "max_kld": 8.672911,
+        "same_top1_pct": 81.642,
+        "ppl": 8.6053,
+        "mtp_accept_pct": null,
+        "tok_per_sec": null,
+        "anti_loop_pass": null,
+        "tool_json_pass": null,
+        "size_delta_pct": -9.6735,
+        "isobyte_pass": true,
+        "kld_delta_pct_vs_baseline": 14.086,
+        "top1_delta_pp_vs_baseline": -1.446
+      }
+    ]
+  },
+  "arena_fineweb": {
+    "title": "Jumping-Forge · Qwen3-30B-A3B MoE FineWeb-Edu Iso-Byte Arena",
+    "max_size_delta_pct": 0.5,
+    "baseline": {
+      "name": "Baseline Uniform Q2_K (imatrix)",
+      "size_bytes": 11258610208,
+      "size_gb": 11.259,
+      "mean_kld": 0.237367,
+      "se_kld": 0.007976,
+      "p99_kld": 3.945301,
+      "max_kld": 10.395739,
+      "same_top1_pct": 82.892,
+      "ppl": 10.075,
+      "mtp_accept_pct": null,
+      "tok_per_sec": null,
+      "anti_loop_pass": null,
+      "tool_json_pass": null
+    },
+    "winner": "Jumping-Forge AutoKL-DP (MoE)",
+    "warnings": [],
+    "results": [
+      {
+        "name": "Baseline Uniform Q2_K (imatrix)",
+        "size_bytes": 11258610208,
+        "size_gb": 11.259,
+        "mean_kld": 0.237367,
+        "se_kld": 0.007976,
+        "p99_kld": 3.945301,
+        "max_kld": 10.395739,
+        "same_top1_pct": 82.892,
+        "ppl": 10.075,
+        "mtp_accept_pct": null,
+        "tok_per_sec": null,
+        "anti_loop_pass": null,
+        "tool_json_pass": null,
+        "size_delta_pct": 0.0,
+        "isobyte_pass": true,
+        "kld_delta_pct_vs_baseline": 0.0,
+        "top1_delta_pp_vs_baseline": 0.0
+      },
+      {
+        "name": "Jumping-Forge AutoKL-DP (MoE)",
+        "size_bytes": 11253688864,
+        "size_gb": 11.254,
+        "mean_kld": 0.178454,
+        "se_kld": 0.006904,
+        "p99_kld": 3.090354,
+        "max_kld": 12.992485,
+        "same_top1_pct": 85.306,
+        "ppl": 9.2571,
+        "mtp_accept_pct": null,
+        "tok_per_sec": null,
+        "anti_loop_pass": null,
+        "tool_json_pass": null,
+        "size_delta_pct": -0.0437,
+        "isobyte_pass": true,
+        "kld_delta_pct_vs_baseline": -24.819,
+        "top1_delta_pp_vs_baseline": 2.414
+      },
+      {
+        "name": "Baseline Uniform IQ2_M (imatrix)",
+        "size_bytes": 10169508384,
+        "size_gb": 10.17,
+        "mean_kld": 0.26415,
+        "se_kld": 0.008194,
+        "p99_kld": 4.31497,
+        "max_kld": 10.380766,
+        "same_top1_pct": 81.654,
+        "ppl": 10.1062,
+        "mtp_accept_pct": null,
+        "tok_per_sec": null,
+        "anti_loop_pass": null,
+        "tool_json_pass": null,
+        "size_delta_pct": -9.6735,
+        "isobyte_pass": true,
+        "kld_delta_pct_vs_baseline": 11.283,
+        "top1_delta_pp_vs_baseline": -1.238
+      }
+    ]
+  },
+  "sha256": {
+    "assets/qwen3_30b_moe_wt2_arena.svg": "0da679190517c8c34f087bc5a0c2a9655bf4e6c04b1a4b29002ceb512e1b0823",
+    "assets/qwen3_30b_moe_fineweb_arena.svg": "95ede923a03e459ef5c12617e7e47e048cdbb2efcd12fa12c5f37af3dffc8dcb"
+  }
+}

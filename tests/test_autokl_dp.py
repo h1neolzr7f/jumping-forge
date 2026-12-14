@@ -11,6 +11,7 @@ import pytest
 from jumping_forge.autokl_dp import (
     TensorGroupSpec,
     build_disjoint_calibration_corpus,
+    build_groups_from_topology,
     inspect_gguf_topology,
     plan_gguf_quantization,
     solve_pareto_mckp_dp,
@@ -214,3 +215,22 @@ def test_disjoint_calibration_hygiene_and_external_jsonl(tmp_path: Path) -> None
     leaked = "Exact holdout benchmark sentence."
     with pytest.raises(ValueError, match="leaked from eval set"):
         build_disjoint_calibration_corpus(extra_passages=[("stem", leaked)], eval_passages=[leaked])
+
+
+def test_ne0_non_256_alignment_fallback_budgeting(tmp_path: Path) -> None:
+    """Tensors with ne0=704 (like Gemma-4-26B-A4B ffn_down_exps) fall back to IQ4_NL in llama.cpp."""
+    gguf_path = tmp_path / "gemma4_ne0_704.gguf"
+    meta = {"general.architecture": "gemma4", "gemma4.block_count": 4}
+    # GGUF dims are (ne0, ne1, ...); ne0=704 is divisible by 32 but NOT by 256 -> IQ4_NL (18B / 32w)
+    tensors = {
+        "token_embd.weight": ((256, 256), GGMLType.F16, b"\x00" * (256 * 256 * 2)),
+        "blk.0.ffn_down_exps.weight": ((704, 256, 4), GGMLType.F16, b"\x00" * (704 * 256 * 4 * 2)),
+        "blk.0.ffn_gate_up_exps.weight": ((256, 512, 4), GGMLType.F16, b"\x00" * (256 * 512 * 4 * 2)),
+    }
+    write_minimal_gguf(gguf_path, metadata=meta, tensors=tensors)
+    summary, classified = inspect_gguf_topology(gguf_path)
+    groups = build_groups_from_topology(summary, classified)
+    moe_g = next(g for g in groups if g.role == "moe_routed_boundary")
+    expected_down_iq4nl = (4 * 256 * 704 // 32) * 18
+    expected_gu_iq3xxs = (4 * 512 * 256 // 256) * 98
+    assert moe_g.bytes_by_tier["IQ3_XXS"] == expected_down_iq4nl + expected_gu_iq3xxs

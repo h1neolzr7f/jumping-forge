@@ -1,0 +1,282 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[top=0.90in,bottom=0.90in,left=0.95in,right=0.95in]{geometry}
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,array,multirow}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=teal!60!black,urlcolor=blue!70!black]{hyperref}
+\urlstyle{tt}
+
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}[section]
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}[section]
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\orcidicon}[1]{\href{https://orcid.org/#1}{\,\tikz[baseline=-0.55ex]\node[circle,fill={rgb,255:red,166;green,206;blue,57},inner sep=0.7pt,text=white,font=\sffamily\bfseries\tiny]{iD};}}
+\newcommand{\diag}{\operatorname{diag}}
+\newcommand{\Tr}{\operatorname{Tr}}
+\emergencystretch=1.5em
+
+\title{\textbf{Jumping-Forge: Scale-Invariant Trust-Region K-Quant Refinement\\ and Iso-Byte Pareto Compilation for Post-Trained Dense and MoE LLMs}}
+
+% AUTHOR_BLOCK_START
+\author{
+  \textbf{litangking}\orcidicon{0009-0004-8721-354X}\\[4pt]
+  \small Litang Academic Club (JumpingLabs)\\[2pt]
+  \small Code: \href{https://github.com/h1neolzr7f/jumping-forge}{\code{github.com/h1neolzr7f/jumping-forge}} \quad|\quad Models: \href{https://huggingface.co/master-is-six}{\code{huggingface.co/master-is-six}}
+}
+% AUTHOR_BLOCK_END
+
+\date{December 14, 2026 \,(Preprint v1.1.0 \textbar{} DOI: \href{https://doi.org/10.5281/zenodo.25171690}{\code{10.5281/zenodo.25171690}})}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deploying post-trained large language models (LLMs) into low-VRAM consumer hardware via \code{llama.cpp} GGUF runtimes is increasingly dominated by opaque quantization recipes and unfair comparisons that quietly inflate file size by $5\text{--}15\%$ over uniform baselines. We introduce \textbf{Jumping-Forge}, a clean-room, Apache-2.0 GGUF compiler and strict iso-byte verification suite comprising two empirically benchmarked quantization engines---(1)~\code{AutoKL-DP}, an architecture-agnostic topology parser with \code{ne0}~block-alignment fallback modeling, exact Pareto Multiple-Choice Knapsack dynamic programming (MCKP DP), and first-match verified \code{llama-quantize} regex emission; and (2)~\code{KQuant-Refine}, bit-exact \code{block\_q2\_K} and \code{block\_q3\_K} binary codecs paired with GPU/CPU blocked Hessian coordinate refinement---alongside (3)~\code{VSD-MTP}, an auxiliary unit-verified SHA-256 frozen-backbone speculative Multi-Token Prediction (MTP) tamper guard and sorting-free 2-draft Truncated-LP verifier, and (4)~\code{IsoByte-Arena}, an upper-bounded ($\le +0.50\%$) file-size fairness gate.
+
+Through end-to-end real-GPU experiments on upstream \code{llama.cpp}, we uncover and resolve two practical systems failure modes. First, on SwiGLU / Gated-DeltaNet activations (\code{Qwen3.5-9B}), standard GPTQ-style scalar additive ridge damping ($H + 0.05\cdot\overline{\diag(H)}\,I$) appears strong in-domain ($-14.98\%$ WikiText-2 KLD) yet \emph{regresses} strictly out-of-domain ($+2.30\%$ WikiText-2 KLD under zero-Wikipedia calibration, with $2.20\times$ weight $L_2$ blowup on \code{Q3\_K ffn\_down}). Replacing additive damping with \textbf{scale-invariant Ledoit-Wolf diagonal shrinkage} ($s = 0.25$) and an \textbf{AdaRound/BRECQ $\pm 1$ trust-region bound} ($|q - q_{\mathrm{init}}| \le 1$) flips strict-OOD performance at \emph{zero extra bytes} to \textbf{$-6.64\%$ WikiText-2 Mean KLD} ($-8.21\%$ P99, $+0.54\text{ pp}$ Top-1, $z=2.17\sigma$) and \textbf{$-9.65\%$ disjoint FineWeb-Edu KLD} ($+1.04\text{ pp}$ Top-1, $z=2.73\sigma$). Second, on 128-expert sparse MoE (\code{Qwen3-30B-A3B}), zero-shot prior-only \code{AutoKL-DP} achieves \textbf{$-30.42\%$ WikiText-2 KLD} ($+3.32\text{ pp}$ Top-1, $z=8.93\sigma$, closing $46.4\%$ of the \code{Q2\_K}-to-\code{Q8\_0} PPL gap) and \textbf{$-24.82\%$ FineWeb-Edu KLD} ($+2.41\text{ pp}$ Top-1, $z=5.58\sigma$) at $-0.04\%$ \emph{smaller} file size than uniform \code{Q2\_K}. Finally, on \code{Gemma-4-26B-A4B} (\code{ne0} $=704$), modeling \code{llama.cpp} \code{QK\_K} $=256$ alignment fallbacks eliminates $+12.28\%$ silent file-size bloat down to $-0.009\%$ byte accuracy.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Post-training quantization; GGUF; \code{llama.cpp}; Mixture-of-Experts; Ledoit-Wolf shrinkage; Trust-region rounding; Multiple-Choice Knapsack; Speculative decoding.
+
+\section{Introduction}
+\label{sec:intro}
+
+Open-weight local LLM deployment relies heavily on \code{llama.cpp}~\cite{gerganov2023llamacpp} and its GGUF container format, which supports heterogeneous per-tensor quantization across scalar K-Quants (\code{Q2\_K}--\code{Q6\_K}) and lattice/codebook Importance Quants (\code{IQ1\_S}--\code{IQ4\_XS}). As frontier open architectures diversify---combining hybrid Gated-DeltaNet state-space layers with full attention (\code{Qwen3.5}), 128-expert sparse Mixture-of-Experts (\code{Qwen3-30B-A3B}), Per-Layer Embeddings (\code{Gemma-4}), and native Multi-Token Prediction (MTP) draft heads---uniform quantization presets increasingly underperform or fail outright under tight consumer VRAM budgets ($4\text{--}16\text{ GiB}$).
+
+Despite active community experimentation, three engineering gaps hinder reproducible progress:
+\begin{enumerate}
+  \item \textbf{Hidden size-bloat comparisons:} Published low-bit GGUF recipes frequently report lower KL divergence (KLD) than uniform \code{Q2\_K} or \code{IQ2\_M} while quietly exceeding the baseline file size by $5\text{--}15\%$, confounding bit-budget reallocation with extra bits.
+  \item \textbf{Out-of-domain (OOD) overfitting in second-order K-Quant refinement:} Standard Hessian-weighted quantization~\cite{frantar2023gptq} relies on scalar additive damping $H + \lambda I$ calibrated on small corpora. On modern SwiGLU / Gated-DeltaNet architectures whose activation channels span four orders of magnitude in variance, additive damping leaves outlier off-diagonals nearly unregularized, causing in-domain WikiText-2 evaluations to mask severe OOD regressions.
+  \item \textbf{Silent runtime fallback and regex collisions:} Upstream \code{llama-quantize} evaluates \code{--tensor-type} overrides using first-match \code{std::regex\_search} and silently promotes K-Quant/IQ requests on tensors whose inner dimension $\mathrm{ne}_0$ is not divisible by $Q_{K}=256$ (e.g., \code{Gemma-4-26B-A4B} \code{ffn\_down\_exps} with $\mathrm{ne}_0=704$) to \code{IQ4\_NL}/\code{Q4\_0}, silently breaking target VRAM budgets.
+\end{enumerate}
+
+We address all three gaps in \textbf{Jumping-Forge}, an open-source (Apache-2.0) clean-room compiler and verifier unifying four modular engines: \code{AutoKL-DP}, \code{KQuant-Refine}, \code{VSD-MTP}, and \code{IsoByte-Arena}. Our key contributions are:
+\begin{itemize}
+  \item \textbf{Scale-invariant trust-region K-Quant refinement (\code{KQuant-Refine}):} We implement bit-exact \code{block\_q2\_K} ($84\text{ B}/256\text{ w}$) and \code{block\_q3\_K} ($110\text{ B}/256\text{ w}$) binary codecs (round-trip verified on $20$ sampled plus $120$ in-place refined Dense tensors out of $176$ on \code{Qwen3.5-9B}, $24$ sampled out of $144$ 3D MoE tensors on \code{Qwen3-30B-A3B}, and $12$ sampled out of $30$ 3D MoE tensors on \code{Gemma-4-26B-A4B}) and show mathematically and empirically that combining Ledoit-Wolf diagonal shrinkage~\cite{ledoit2004shrinkage} with an AdaRound/BRECQ $\pm 1$ trust-region constraint~\cite{nagel2020adaround,li2021brecq} turns $+2.30\%$ strict-OOD KLD regression into $-6.64\%$ strict-OOD WikiText-2 and $-9.65\%$ disjoint FineWeb-Edu KLD gains at \emph{exact 0-byte size delta} on \code{Qwen3.5-9B}.
+  \item \textbf{Alignment-aware Pareto MCKP compilation (\code{AutoKL-DP}):} We formulate GGUF mixed-precision allocation as an exact unbucketed Multiple-Choice Knapsack Problem~\cite{kellerer2004knapsack} with per-tensor $\mathrm{ne}_0 \bmod 256$ fallback modeling and formal first-match regex verification. On 128-expert \code{Qwen3-30B-A3B}, zero-shot prior-only \code{AutoKL-DP} reduces WikiText-2 Mean KLD by $-30.42\%$ ($z=8.93\sigma$) and FineWeb-Edu Mean KLD by $-24.82\%$ ($z=5.58\sigma$) at $-0.04\%$ smaller size than uniform \code{Q2\_K}. On \code{Gemma-4-26B-A4B}, modeling $\mathrm{ne}_0=704$ fallback cuts actual size error from $+12.28\%$ bloat to $-0.009\%$.
+  \item \textbf{Iso-byte fairness gate (\code{IsoByte-Arena}) and auxiliary tamper-guarded MTP module (\code{VSD-MTP}):} We enforce a strict $\le +0.50\%$ iso-byte fairness gate across all benchmarks, and ship an auxiliary unit-verified safety module providing full SHA-256 frozen-backbone tamper guards (supporting raw \code{bfloat16} byte views) for Variational Speculative Decoding~\cite{zou2026vsd} and a repaired sorting-free 2-draft Truncated-LP acceptance verifier~\cite{khisti2025multidraft}.
+\end{itemize}
+
+\section{Background and Related Work}
+\label{sec:related}
+
+Post-training quantization (PTQ) methods for LLMs broadly fall into three families: activation-aware diagonal scaling (\code{AWQ}~\cite{lin2024awq} and \code{llama.cpp} \code{imatrix}~\cite{gerganov2023llamacpp}), second-order Hessian error compensation (\code{GPTQ}~\cite{frantar2023gptq}, \code{AdaRound}~\cite{nagel2020adaround}, \code{BRECQ}~\cite{li2021brecq}), and incoherence/vector-codebook compression (\code{QuIP}~\cite{chee2023quip}, \code{QuIP\#}~\cite{tseng2024quipsharp}, \code{AQLM}~\cite{egiazarian2024aqlm}). While vector-codebook methods achieve strong rate-distortion bounds, consumer deployment via \code{llama.cpp} relies heavily on hardware-accelerated scalar K-Quants (\code{block\_q2\_K}, \code{block\_q3\_K}) and mixed-precision GGUF layouts.
+
+Crucially, global Hadamard rotations used in \code{QuIP\#} cannot be applied blindly before \code{llama-quantize --imatrix} because standard \code{llama.cpp} K-Quants expect axis-aligned importance statistics and lack fused online inverse-rotation kernels for arbitrary architectures. Jumping-Forge instead operates strictly inside native, unmodified upstream \code{llama.cpp} GGUF layouts: \code{AutoKL-DP} optimizes inter-tensor bit budgets via exact MCKP DP~\cite{kellerer2004knapsack}, while \code{KQuant-Refine} performs intra-tensor second-order refinement directly inside exact \code{block\_q2\_K}/\code{block\_q3\_K} binary structs without adding a single byte or altering inference kernels.
+
+For speculative decoding on post-trained models with native MTP heads, Variational Speculative Decoding (VSD)~\cite{zou2026vsd} aligns draft trajectories to sequence acceptance via EM, while Khisti et al.~\cite{khisti2025multidraft} characterize canonical multi-draft acceptance limits via Truncated-LP marginals. Jumping-Forge wraps both primitives with deterministic backbone SHA-256 tamper verification so speculative head alignment can never silently alter base-model token distributions.
+
+\section{System Architecture and Methodology}
+\label{sec:method}
+
+Jumping-Forge executes four decoupled engines through a single CLI (\code{jumping-forge}) and Python API.
+
+\subsection{Engine 1: AutoKL-DP (Alignment-Aware Pareto MCKP Compiler)}
+\label{sec:autokl}
+
+Given any GGUF v2/v3 file, \code{inspect\_gguf\_topology} classifies every tensor into architecture-agnostic functional roles (\code{output\_head}, \code{token\_embd}, \code{ssm\_out}, \code{ssm\_proj}, \code{attn\_out}, \code{attn\_qkv}, \code{moe\_router}, \code{moe\_shared\_ffn}, \code{moe\_routed\_boundary}, \code{moe\_routed\_middle}, \code{dense\_ffn\_boundary}, \code{dense\_ffn\_middle}, \code{mtp\_draft}, \code{ple\_ngram}, and unquantized norms/biases). Two safeguards prevent silent production bugs:
+\begin{enumerate}
+  \item \textbf{Guarded MTP metadata detection:} Several GGUF exports retain \code{<arch>.nextn\_\-predict\_\-layers} metadata even when draft weights are stripped. We mark trailing blocks as \code{mtp\_draft} only when \code{block\_count} strictly exceeds \code{nextn\_\-predict\_\-layers} \emph{and} explicit \code{nextn.*} tensors exist in those trailing indices.
+  \item \textbf{Per-tensor $\mathrm{ne}_0 \bmod 256$ fallback modeling:} Upstream \code{llama.cpp} requires inner dimension $\mathrm{ne}_0 \equiv 0 \pmod{256}$ for K-Quant and \code{IQ1}/\code{IQ2}/\code{IQ3}/\code{IQ4\_XS} super-blocks; otherwise \code{llama\_tensor\_get\_type} silently promotes the tensor to a 32-element block type (\code{IQ4\_NL} at $4.50\text{ bpw}$, \code{Q5\_0} at $5.50\text{ bpw}$, or \code{Q8\_0} at $8.50\text{ bpw}$). For each tensor $c$ in group $g$ and candidate tier $t$, we compute effective type $\tilde{t}(c, t)$ and sum exact block bytes $B_g(t) = \sum_{c \in g} \lceil N_c / \mathrm{blk}(\tilde{t}) \rceil \cdot \mathrm{bytes}(\tilde{t})$ and additive rate-distortion cost $D_g(t) = \sum_{c \in g} \rho_{\mathrm{role}}(N_c/10^9) 2^{-\alpha\,\mathrm{bpw}(\tilde{t})}$ (or empirical overrides from \code{--kl-profile-json}).
+\end{enumerate}
+
+Let $\mathcal{G} = \{1,\dots,G\}$ be priority-ordered quantizable groups and $B_{\max}$ the target VRAM byte budget minus exact GGUF header/data-offset and unquantized tensor bytes. We solve the exact Multiple-Choice Knapsack Problem:
+\begin{equation}
+  \min_{\{t_g \in \mathcal{T}_g\}} \sum_{g=1}^{G} D_g(t_g)
+  \quad\text{s.t.}\quad
+  \sum_{g=1}^{G} B_g(t_g) \le B_{\max},
+\end{equation}
+via unbucketed Pareto frontier pruning (retaining only strictly non-dominated $(B, D)$ pairs per stage). Finally, anchored ECMAScript regexes are emitted in strict role-priority order (\code{mtp\_draft} and \code{output\_head} before wildcards) and checked by \code{verify\_first\_match\_regex\_integrity}, which simulates \code{llama-quantize}'s exact first-match \code{std::regex\_search} over every tensor and fails closed on any collision or miss.
+
+\subsection{Engine 2: KQuant-Refine (Scale-Invariant Trust-Region Refinement)}
+\label{sec:kquant}
+
+\paragraph{Bit-Exact Binary Codecs.}
+In \code{llama.cpp}, \code{block\_q2\_K} packs $256$ weights into $84$ bytes ($16$ 4-bit scale/min pairs, $64$ bytes of 2-bit quants $q \in \{0,1,2,3\}$, and FP16 super-scales $d, d_{\min}$), while \code{block\_q3\_K} packs $256$ weights into $110$ bytes ($32$ high-bit mask bytes, $64$ low 2-bit bytes encoding signed $q \in \{-4,\dots,3\}$, $12$ bytes of packed 6-bit signed scales, and FP16 $d$). Our vectorized NumPy/PyTorch codecs support both 2D Dense $(\mathrm{out}, \mathrm{in})$ and 3D MoE $(E, \mathrm{out}, \mathrm{in})$ tensors and satisfy exact byte identity $\mathrm{pack}(\mathrm{unpack}(b)) = b$ across all tested upstream GGUF outputs.
+
+\paragraph{Why Scalar Additive Damping Fails Out-of-Domain on SwiGLU Activations.}
+Given BF16 reference weights $W \in \mathbb{R}^{m \times n}$ and empirical calibration input Hessian $H = \frac{1}{N} X^\top X \succeq 0$, layer-wise second-order quantization minimizes $\Tr\bigl((W_q - W)\, H_{\mathrm{reg}}\, (W_q - W)^\top\bigr)$ by blocked coordinate sweeps over discrete grids $q$ using the 1-coordinate update $w^{\star}_{:,j} = w_{q,:,j} - (E H_{\mathrm{reg}})_{:,j} / (H_{\mathrm{reg}})_{jj}$, where $E = W_q - W$.
+
+Standard GPTQ-style scalar ridge damping defines $H_{\mathrm{add}} = H + \lambda I$ with $\lambda = \delta \cdot \frac{1}{n}\sum_{j=1}^n H_{jj}$ (typically $\delta = 0.01\text{--}0.05$). Consider an anisotropic SwiGLU \code{ffn\_down} layer where outlier channel $a$ has $H_{aa} \approx 10^3\,\overline{\diag(H)}$ while typical channel $b$ has $H_{bb} \approx 10^{-1}\,\overline{\diag(H)}$. The effective relative regularization on channel $j$ is $\gamma_j = \lambda / H_{jj}$:
+\begin{itemize}
+  \item On outlier channel $a$: $\gamma_a \approx 5 \times 10^{-5}$---leaving outlier off-diagonal couplings \emph{$99.995\%$ unregularized}.
+  \item On normal channel $b$: $\gamma_b \approx 0.5$---suppressing legitimate diagonal importance while still allowing unconstrained coordinate descent to flip $q$ by $\pm 2\text{--}\pm 3$ bins to cancel calibration-domain-specific outlier residuals.
+\end{itemize}
+As we confirm in Section~\ref{sec:exp_9b}, this inflates \code{Q3\_K ffn\_down} weight $L_2$ error by $2.20\times$ and degrades strict-OOD WikiText-2 KLD by $+2.30\%$ despite improving in-domain WikiText-2 KLD by $-14.98\%$.
+
+\paragraph{Scale-Invariant Ledoit-Wolf Shrinkage + AdaRound $\pm 1$ Trust Region.}
+To regularize off-diagonal correlations uniformly across arbitrary channel scales, we replace additive damping with a convex Ledoit-Wolf diagonal shrinkage estimator~\cite{ledoit2004shrinkage}:
+\begin{equation}
+  \label{eq:lw}
+  H_{\mathrm{reg}} \;=\; (1 - s)\, H \;+\; s\,\diag(H) \;+\; \lambda\, I, \qquad s \in [0, 1], \; \lambda = \delta\,\overline{\diag(H)},
+\end{equation}
+with default $s = 0.25$ and $\delta = 0.05$.
+
+\begin{proposition}[Positive Definiteness and Scale-Invariant Correlation Shrinkage]
+For any empirical $H = \frac{1}{N} X^\top X \succeq 0$ with $H_{jj} > 0$, $s \in [0,1]$, and $\lambda > 0$, $H_{\mathrm{reg}}$ in~\eqref{eq:lw} is strictly positive definite, preserves every channel's diagonal variance up to $\lambda$, and shrinks every pairwise correlation magnitude $|\rho_{jk}| = |H_{jk}| / \sqrt{H_{jj} H_{kk}}$ ($j \neq k$) uniformly by at least $(1 - s)$ (approaching exact factor $(1 - s)$ as $\lambda \to 0$), independently of channel magnitude $H_{jj} / H_{kk}$.
+\end{proposition}
+\begin{proof}
+Since $H \succeq 0$ and $\diag(H) \succeq 0$, their convex combination $(1-s)H + s\diag(H)$ is positive semidefinite; adding $\lambda I \succ 0$ yields $H_{\mathrm{reg}} \succ 0$. For $j \neq k$, $(H_{\mathrm{reg}})_{jk} = (1-s) H_{jk}$ while $(H_{\mathrm{reg}})_{jj} = H_{jj} + \lambda$, so the normalized correlation magnitude satisfies $|\tilde{\rho}_{jk}| = (1-s)|\rho_{jk}|\bigl/\sqrt{(1+\lambda/H_{jj})(1+\lambda/H_{kk})} \le (1-s)|\rho_{jk}|$ uniformly across all $(j,k)$.
+\end{proof}
+
+Second, inspired by AdaRound~\cite{nagel2020adaround} and BRECQ~\cite{li2021brecq}, we constrain every discrete quantized weight $q$ to the immediate $\pm 1$ trust-region neighborhood of its \code{llama-quantize --imatrix} initialization $q_{\mathrm{init}}$, while keeping the well-conditioned \code{imatrix} scales $(d, d_{\min}, l_s, l_m, \mathrm{sc})$ anchored by default (\code{polish\_scales=False}):
+\begin{equation}
+  \label{eq:trust}
+  q_{i,j} \in \bigl[\max(q_{\min},\; q^{\mathrm{init}}_{i,j} - 1),\;\; \min(q_{\max},\; q^{\mathrm{init}}_{i,j} + 1)\bigr].
+\end{equation}
+Finally, refined tensors are written back into the baseline GGUF via \code{replace\_\-gguf\_\-tensors\_\-inplace}, enforcing exact $0$-byte file-size delta and \code{blake2b} hash auditing across sampled untouched tensors. Before attaching any HF input Hessian to a GGUF tensor, we verify element-wise BF16 parity ($\max |W_{\mathrm{GGUF}} - W_{\mathrm{HF}}| \le 10^{-2}$), automatically skipping GGUF-permuted projections (e.g., \code{Qwen3.5} \code{ssm\_out} and stacked \code{ssm\_beta\_alpha}).
+
+\subsection{Engines 3 \& 4: VSD-MTP and IsoByte-Arena}
+\label{sec:vsd_arena}
+
+\code{VSD-MTP} is shipped as an auxiliary, unit-verified engineering and safety module for lossless base-model integrity during MTP draft-head alignment: \code{fingerprint\_\-frozen\_\-backbone} hashes all non-MTP parameters with SHA-256 (including \code{bfloat16} via raw \code{uint8} views), paired with normalized Top-$K$ VSD-EM with a KL anchor~\cite{zou2026vsd} and a repaired sorting-free 2-draft Truncated-LP acceptance verifier~\cite{khisti2025multidraft} validated against exact analytical solutions. End-to-end speculative decoding throughput benchmarks are left to future work.
+
+\code{IsoByte-Arena} enforces a hard upper-bounded size fairness gate: candidate $c$ passes iff $(\mathrm{bytes}_c - \mathrm{bytes}_{\mathrm{base}})/\mathrm{bytes}_{\mathrm{base}} \le +0.50\%$. Any candidate exceeding $+0.50\%$ is disqualified as \code{BLOAT} regardless of KLD, preventing hidden size inflation from skewing leaderboards.
+
+\section{Experimental Evaluation}
+\label{sec:experiments}
+
+\subsection{Experimental Setup and Strict-OOD Protocol}
+\label{sec:setup}
+
+All quantization and KL-divergence evaluations were executed end-to-end on real upstream \code{llama.cpp} CUDA (\code{sm80}) binaries (\code{llama-quantize} and \code{llama-perplexity --kl-divergence}, $32\text{ chunks} \times 512\text{ tokens} = 16{,}384\text{ tokens}$) on an NVIDIA RTX PRO 6000 Blackwell (96\,GB) GPU against \code{Q8\_0} reference logits across two evaluation corpora:
+\begin{enumerate}
+  \item \textbf{WikiText-2 \code{test}}~\cite{merity2017wikitext} ($16{,}384$ tokens): strictly out-of-domain (0\% Wikipedia) for our self-collected \code{Qwen3.5-9B} \code{KQuant-Refine} calibration corpus; for \code{Qwen3-30B-A3B}, all variants share the public third-party \code{imatrix\_unsloth.dat}, whose disjointness from WikiText-2 cannot be independently certified.
+  \item \textbf{Disjoint FineWeb-Edu (\code{\#400+})}~\cite{lozhkov2024finewebedu}: $60$ streamed non-Wikipedia documents starting at index $400$ ($16{,}384$ tokens), strictly disjoint from our \code{Qwen3.5-9B} calibration indices $<400$ and evaluated identically across all \code{Qwen3-30B-A3B} variants.
+\end{enumerate}
+We enforce a fail-closed reference sanity gate ($2.0 \le \mathrm{PPL}(\text{\code{Q8\_0}}) \le 30.0$) before recording any KLD result, and report conservative unpaired two-sample $z$-scores $z = (\mu_0 - \mu_1)/\sqrt{\mathrm{SE}_0^2 + \mathrm{SE}_1^2}$.
+
+\subsection{Dense Hybrid SSM Results and Strict-OOD Ablation (Qwen3.5-9B)}
+\label{sec:exp_9b}
+
+We evaluate \code{master-is-six/Jumping-Omni-Qwen3.5-9B-Uncensored} ($9.2\text{B}$ parameters, 32 hybrid Gated-DeltaNet SSM + Attention backbone layers plus 1 native NextN/MTP block) converted from native BF16 to GGUF. Calibration for \code{KQuant-Refine} uses $128$ non-Wikipedia \code{FineWeb-Edu} documents (explicitly filtering out any text containing \code{"wikipedia"}) plus $8$ multi-domain seeds ($136$ docs, max length $256$, attention-masked to exclude padding). Against the strong \code{llama-quantize --imatrix Q2\_K} baseline ($4.01\text{ GB}$, which uses a 24-chunk \code{imatrix} and keeps \code{output} at \code{Q6\_K}, \code{attn\_v}/\code{attn\_qkv\_gate} at \code{Q4\_K}, and \code{ffn\_down}/\code{attn\_output} at \code{Q3\_K}), \code{KQuant-Refine} refines $120/176$ parity-verified \code{Q2\_K} ($80/134$) and \code{Q3\_K} ($40/42$) tensors at \emph{exact $0$-byte delta} (skipping $48$ GGUF-permuted \code{ssm\_out}/\code{ssm\_beta\_alpha} and $8$ unmapped tensors).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_qwen35_9b_ablation.pdf}
+  \caption{\textbf{Qwen3.5-9B (9B Hybrid SSM Dense, 0-byte size delta).} \textbf{(a)} Strict-OOD WikiText-2 ablation (0\% Wikipedia calibration): naive additive ridge damping regresses by $+2.30\%$ to $+4.09\%$ due to SwiGLU outlier overfitting, whereas Ledoit-Wolf shrinkage ($s=0.25$) + AdaRound $\pm 1$ trust-region flips this to $-6.64\%$ KLD. \textbf{(b)} Consistent 0-byte gains across both WikiText-2 Strict OOD ($-6.64\%$, $z=2.17\sigma$) and disjoint FineWeb-Edu ($-9.65\%$, $z=2.73\sigma$). Error bars denote $\pm 1\,\mathrm{SE}$.}
+  \label{fig:qwen35_ablation}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{End-to-end real \code{llama.cpp} iso-byte evaluation on \textbf{Qwen3.5-9B} (Hybrid SSM Dense, 0\% Wikipedia calibration). \code{Q8\_0} reference PPL: $7.180 \pm 0.208$ (WikiText-2), $8.171 \pm 0.225$ (FineWeb-Edu). Best fair iso-byte values in \textbf{bold}.}
+\label{tab:qwen35_9b}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+\textbf{Benchmark / Variant} & \textbf{Size} & \textbf{$\Delta$Size} & \textbf{Mean KLD $\pm$ SE $\downarrow$} & \textbf{$\Delta$KLD} & \textbf{P99 $\downarrow$} & \textbf{Max $\downarrow$} & \textbf{Top-1 $\uparrow$} & \textbf{PPL $\downarrow$} \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{WikiText-2 test (Strict OOD, 0\% Wikipedia in calibration)}} \\
+Baseline Uniform \code{Q2\_K} & 4.01\,GB & $+0.00\%$ & $0.2002 \pm 0.0043$ & $+0.00\%$ & 1.8285 & 14.410 & 80.85\% & 8.313 \\
+\textbf{\code{KQuant-Refine} (0B)} & \textbf{4.01\,GB} & \textbf{$+0.00\%$} & $\mathbf{0.1869 \pm 0.0044}$ & $\mathbf{-6.64\%}$ & \textbf{1.6785} & 13.951 & \textbf{81.39\%} & \textbf{8.204} \\
+\code{AutoKL-DP} (Prior-Only) & 4.00\,GB & $-0.23\%$ & $0.2065 \pm 0.0044$ & $+3.16\%$ & 1.7010 & \textbf{12.420} & 80.71\% & 8.236 \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{FineWeb-Edu \#400+ (Disjoint held-out, zero document overlap)}} \\
+Baseline Uniform \code{Q2\_K} & 4.01\,GB & $+0.00\%$ & $0.2570 \pm 0.0067$ & $+0.00\%$ & 3.2760 & \textbf{9.089} & 78.74\% & 10.666 \\
+\textbf{\code{KQuant-Refine} (0B)} & \textbf{4.01\,GB} & \textbf{$+0.00\%$} & $\mathbf{0.2322 \pm 0.0062}$ & $\mathbf{-9.65\%}$ & \textbf{3.0424} & 9.852 & \textbf{79.78\%} & \textbf{10.293} \\
+\code{AutoKL-DP} (Prior-Only) & 4.00\,GB & $-0.23\%$ & $0.2552 \pm 0.0066$ & $-0.69\%$ & 3.1099 & 10.303 & 79.35\% & 10.625 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Strict-OOD ablation on \textbf{Qwen3.5-9B} (FineWeb-Edu calibration $\to$ WikiText-2 \code{test}, 0-byte size delta). Standard additive ridge damping overfits SwiGLU outlier channels; scale-invariant Ledoit-Wolf shrinkage ($s=0.25$) + AdaRound $\pm 1$ trust-region reverses $+2.30\%$ regression into $-6.64\%$ OOD gain.}
+\label{tab:ablation_9b}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{\code{KQuant-Refine} Solver Configuration} & \textbf{Calib $\to$ Eval} & \textbf{\code{Q3\_K ffn\_down} $L_2$} & \textbf{WT2 $\Delta$KLD} & \textbf{Top-1 $\Delta$} \\
+\midrule
+Naive additive damp ($\delta=0.05$) & WT2 train $\to$ WT2 test & In-domain only & $-14.98\%$ & $+1.48\text{ pp}$ \\
+Naive additive damp + unanchored $w_{\mathrm{eff}}$ polish & FineWeb $\to$ WT2 test & $2.11\times$ (blowup) & $+4.09\%$ & $-0.77\text{ pp}$ \\
+Naive additive damp ($\delta=0.05$), anchored scales & FineWeb $\to$ WT2 test & $2.20\times$ (blowup) & $+2.30\%$ & $-0.91\text{ pp}$ \\
+\textbf{Ledoit-Wolf ($s=0.25$) + AdaRound $\pm 1$ (Default)} & \textbf{FineWeb $\to$ WT2 test} & \textbf{Bounded ($|\Delta q|\le 1$)} & $\mathbf{-6.64\%}$ & $\mathbf{+0.54\text{ pp}}$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:qwen35_9b}, Table~\ref{tab:ablation_9b}, and Figure~\ref{fig:qwen35_ablation} highlight two critical takeaways: (1)~evaluating only in-domain WikiText-2 (\code{train} $\to$ \code{test}) would falsely endorse naive additive damping ($-14.98\%$), completely hiding its $+2.30\%$ OOD regression (reproducible via environment variables \code{JF\_DIAG\_SHRINK=0}, \code{JF\_MAX\_Q\_STEP=-1}, and \code{JF\_POLISH\_SCALES=\{0,1\}}); and (2)~on a Dense 9B model, prior-only \code{AutoKL-DP} offers modest gains on FineWeb-Edu ($-0.69\%$ KLD, $+0.61\text{ pp}$ Top-1) while trading $+3.16\%$ WikiText-2 Mean KLD for lower P99/Max KLD and lower PPL because it protects the 248K \code{token\_embd} ($+227\text{ MiB}$) and native \code{blk.32} MTP head ($+16\text{ MiB}$).
+
+\subsection{Sparse 128-Expert MoE Results (Qwen3-30B-A3B)}
+\label{sec:exp_30b}
+
+We next evaluate \code{AutoKL-DP} on \code{Qwen3-30B-A3B} ($30.5\text{B}$ total / $3\text{B}$ active, $48$ layers, $128$ routed experts per layer; \code{unsloth/Qwen3-30B-A3B-GGUF} \code{Q8\_0} source + \code{imatrix\_unsloth.dat}, requantized identically via \code{--allow-requantize} for all variants). Our sanity gate confirms healthy reference perplexity ($\mathrm{PPL}(\text{\code{Q8\_0}}) = 7.664$ on WikiText-2, $8.026$ on FineWeb-Edu), and $24$ sampled 3D MoE tensors ($12$ \code{Q2\_K} + $12$ \code{Q3\_K} out of $144$ total: $96$ \code{Q2\_K} + $48$ \code{Q3\_K}) pass bit-exact codec round-trip verification.
+
+With zero empirical sensitivity scans, \code{AutoKL-DP} compiles the exact budget-matched MoE plan \code{output\_head=Q6\_K}, \code{token\_embd=Q6\_K}, \code{attn\_out=Q5\_K}, \code{attn\_qkv=Q4\_K}, \code{moe\_routed\_boundary=IQ3\_S}, \code{moe\_routed\_middle=Q2\_K} ($11.25\text{ GB}$, $-0.04\%$ smaller than uniform \code{Q2\_K}) with zero regex conflicts.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_qwen3_30b_moe_arena.pdf}
+  \caption{\textbf{Qwen3-30B-A3B (128-Expert Sparse MoE, Iso-Byte Arena).} Zero-shot prior-only \code{AutoKL-DP} ($11.25\text{ GB}$, $-0.04\%$ smaller than uniform \code{Q2\_K}) reduces Mean KLD by $-30.42\%$ on WikiText-2 ($z=8.93\sigma$) and $-24.82\%$ on FineWeb-Edu ($z=5.58\sigma$), lifting Same Top-1 agreement by $+3.32\text{ pp}$ and $+2.41\text{ pp}$ respectively while outperforming both uniform \code{Q2\_K} and \code{IQ2\_M}.}
+  \label{fig:qwen3_moe}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{End-to-end real \code{llama.cpp} iso-byte evaluation on \textbf{Qwen3-30B-A3B} (128-expert sparse MoE, all variants requantized from the same \code{Q8\_0} + \code{imatrix}). \code{Q8\_0} reference PPL: $7.664$ (WikiText-2), $8.026$ (FineWeb-Edu).}
+\label{tab:qwen3_30b}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+\textbf{Benchmark / Variant} & \textbf{Size} & \textbf{$\Delta$Size} & \textbf{Mean KLD $\pm$ SE $\downarrow$} & \textbf{$\Delta$KLD} & \textbf{P99 $\downarrow$} & \textbf{P99.9 $\downarrow$} & \textbf{Top-1 $\uparrow$} & \textbf{PPL $\downarrow$} \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{WikiText-2 test ($16{,}384$ tokens)}} \\
+Baseline Uniform \code{Q2\_K} & 11.26\,GB & $+0.00\%$ & $0.1959 \pm 0.0052$ & $+0.00\%$ & 2.2190 & 5.7608 & 83.09\% & 8.574 \\
+Baseline Uniform \code{IQ2\_M} & 10.17\,GB & $-9.67\%$ & $0.2235 \pm 0.0057$ & $+14.09\%$ & 2.3055 & 5.9006 & 81.64\% & 8.605 \\
+\textbf{\code{AutoKL-DP} (MoE)} & \textbf{11.25\,GB} & \textbf{$-0.04\%$} & $\mathbf{0.1363 \pm 0.0042}$ & $\mathbf{-30.42\%}$ & \textbf{1.5148} & \textbf{5.2175} & \textbf{86.41\%} & \textbf{8.152} \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{FineWeb-Edu \#400+ (Disjoint held-out, $16{,}384$ tokens)}} \\
+Baseline Uniform \code{Q2\_K} & 11.26\,GB & $+0.00\%$ & $0.2374 \pm 0.0080$ & $+0.00\%$ & 3.9453 & 8.4829 & 82.89\% & 10.075 \\
+Baseline Uniform \code{IQ2\_M} & 10.17\,GB & $-9.67\%$ & $0.2642 \pm 0.0082$ & $+11.28\%$ & 4.3150 & \textbf{6.9512} & 81.65\% & 10.106 \\
+\textbf{\code{AutoKL-DP} (MoE)} & \textbf{11.25\,GB} & \textbf{$-0.04\%$} & $\mathbf{0.1785 \pm 0.0069}$ & $\mathbf{-24.82\%}$ & \textbf{3.0904} & 7.8688 & \textbf{85.31\%} & \textbf{9.257} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:qwen3_30b} and Figure~\ref{fig:qwen3_moe} confirm the core architectural dichotomy: on sparse MoE, protecting attention, embeddings, and the outer $10\%$ boundary MoE layers while keeping middle experts at \code{Q2\_K} closes \textbf{$46.4\%$ of the WikiText-2 PPL gap} ($8.574 \to 8.152$ vs \code{Q8\_0} $7.664$) and \textbf{$39.9\%$ of the FineWeb-Edu PPL gap} ($10.075 \to 9.257$ vs $8.026$) at \emph{smaller} file size than uniform \code{Q2\_K}.
+
+\subsection{Cross-Architecture Systems Case Study: \texorpdfstring{$\mathrm{ne}_0 \bmod 256$}{ne0 mod 256} Alignment (Gemma-4-26B-A4B)}
+\label{sec:exp_gemma4}
+
+On \code{Jumping-Omni-Gemma-4-26B-A4B} (30 layers, 128 sparse experts, tied embeddings, $12$ sampled out of $30$ 3D MoE \code{Q2\_K} tensors verified bit-exact), \code{ffn\_down\_exps.weight} has inner dimension $\mathrm{ne}_0 = 704$, which is divisible by $32$ but not by $Q_K = 256$. Upstream \code{llama-quantize} silently promotes \code{IQ3\_XXS}/\code{IQ3\_S} requests on all $30$ \code{ffn\_down\_exps} tensors to \code{IQ4\_NL} ($4.50\text{ bpw}$). Before adding $\mathrm{ne}_0$ fallback modeling, \code{AutoKL-DP} produced an $11.88\text{ GB}$ file against the $10.58\text{ GB}$ \code{Q2\_K} baseline ($+12.28\%$, immediately rejected as \code{BLOAT} by \code{IsoByte-Arena}). After adding per-tensor $\mathrm{ne}_0 \bmod 256$ fallback accounting (Section~\ref{sec:autokl}), actual \code{llama-quantize} output landed at $10{,}581{,}764{,}992\text{ B}$ vs $10{,}582{,}739{,}328\text{ B}$ baseline (\textbf{$-0.009\%$}, within $974\text{ KB}$ out of $10.58\text{ GB}$). We deliberately omit KLD numbers for \code{Gemma-4-26B-A4B} because our fail-closed sanity audit caught an upstream \code{sm80} non-Flash-Attention kernel bug in \code{llama-perplexity} (\code{Q8\_0} $\mathrm{PPL}=8949$); excluding compromised runtime metrics illustrates the necessity of reference-PPL sanity gates.
+
+\subsection{Automated Verification and Unit Suite}
+\label{sec:tests}
+
+All four engines are covered by $21$ zero-warning unit tests verified by continuous integration on GitHub Actions across pure-NumPy (Python 3.10/3.12) and PyTorch-CPU (Python 3.12), covering: bit-exact \code{Q2\_K}/\code{Q3\_K} parity against upstream C reference dequantizers, $\mathrm{ne}_0=704$ fallback budgeting, exact brute-force parity of Pareto MCKP DP, guarded MTP metadata detection, \code{bfloat16} SHA-256 backbone tamper detection, analytical $0.3400$ 2-draft Truncated-LP acceptance verification, and strict \code{IsoByteViolationError} enforcement.
+
+\section{Limitations, Scope Boundaries, and Transparency}
+\label{sec:limitations}
+
+\begin{enumerate}
+  \item \textbf{Extreme isolated tail quantiles:} Although Mean KLD, P99 KLD, Same-Top-1, and PPL all improved consistently at $\le 0\%$ size delta, isolated extreme quantiles ticked up slightly (\code{Qwen3.5-9B}: WikiText-2 $99.9\%$ KLD $3.67 \to 4.86$, FineWeb-Edu Max KLD $9.09 \to 9.85$; \code{Qwen3-30B-A3B}: WikiText-2 Max KLD $7.59 \to 9.28$, FineWeb-Edu Max KLD $10.40 \to 12.99$).
+  \item \textbf{Downstream benchmarks, inference throughput, and heuristic baselines:} This study evaluates token-level logit fidelity (KLD, P99, Same-Top-1, and PPL) on upstream \code{llama.cpp} against uniform \code{Q2\_K} and \code{IQ2\_M} baselines. Measuring downstream task accuracy (e.g., MMLU, GSM8K, IFEval), end-to-end decoding latency (\code{tok/s}) across mixed \code{IQ3\_S}/\code{Q2\_K} layouts, and direct iso-byte comparisons against hand-tuned heuristic MoE presets (e.g., Unsloth Dynamic GGUF) remains important future work.
+  \item \textbf{Scalar K-Quant and auxiliary \code{VSD-MTP} scope:} \code{KQuant-Refine} natively targets scalar \code{block\_q2\_K} and \code{block\_q3\_K} layouts (vector-codebook \code{IQ1}/\code{IQ2}/\code{IQ3} formats are scheduled through \code{AutoKL-DP} via upstream \code{llama-quantize --imatrix}). Likewise, \code{VSD-MTP} is currently unit-verified analytically and via SHA-256 tamper tests; end-to-end MTP speculative decoding speedups are not benchmarked here.
+  \item \textbf{MoE calibration provenance and stacked refinement:} Our \code{Qwen3-30B-A3B} experiment requantized all variants fairly from a single public \code{Q8\_0} GGUF with \code{imatrix\_unsloth.dat} (so third-party imatrix disjointness vs WikiText-2 is not independently certified); measuring BF16-native MoE checkpoints and stacking 3D Hessian \code{KQuant-Refine} on top of \code{AutoKL-DP}'s \code{Q2\_K} middle experts is a natural next step.
+  \item \textbf{Preprint status:} This document is an open-science technical preprint accompanying the Apache-2.0 software release; green CI checks and Zenodo DOI archival certify artifact integrity and timestamp priority, not formal peer review.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented \textbf{Jumping-Forge}, an open-source, clean-room GGUF compiler and strict iso-byte verifier. By diagnosing and fixing two concrete production failure modes---SwiGLU outlier overfitting under naive additive Hessian damping (resolved via Ledoit-Wolf shrinkage + AdaRound $\pm 1$ trust-region rounding for $-6.64\%$ to $-9.65\%$ 0-byte OOD KLD reduction on \code{Qwen3.5-9B}) and silent $\mathrm{ne}_0 \bmod 256$ fallback bloat (resolved via per-tensor alignment budgeting, paired with $-30.42\%$ / $-24.82\%$ iso-byte MoE KLD reduction on \code{Qwen3-30B-A3B})---Jumping-Forge brings transparent, reproducible low-VRAM deployment to both Dense and MoE post-trained LLMs.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

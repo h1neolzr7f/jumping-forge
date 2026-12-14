@@ -7,9 +7,10 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![CI](https://github.com/h1neolzr7f/jumping-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/h1neolzr7f/jumping-forge/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25171690.svg)](https://doi.org/10.5281/zenodo.25171690)
 [![Hugging Face Models](https://img.shields.io/badge/Hugging%20Face-master--is--six-FFD21E.svg)](https://huggingface.co/master-is-six)
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Technical Preprint (PDF)](paper/main.pdf) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25171690)
 
 </div>
 
@@ -67,6 +68,34 @@ Evaluated on the **exact same GGUF checkpoints** above on 60 disjoint non-Wikipe
 
 ---
 
+## Real-GPU Sparse MoE Iso-Byte Benchmarks (`Qwen3-30B-A3B`, 128 Experts)
+
+On sparse Mixture-of-Experts architectures where 128 routed experts dominate file size while attention, embeddings, and boundary layers dominate KL sensitivity, **`AutoKL-DP` (prior-only, zero empirical tuning)** achieves dramatic iso-byte gains on real upstream `llama.cpp` (`unsloth/Qwen3-30B-A3B-GGUF` `Q8_0` source + `imatrix_unsloth.dat`, `--allow-requantize`, `32 chunks × 512 tokens`, healthy reference `Q8_0` PPL `7.664` on WikiText-2 and `8.026` on disjoint FineWeb-Edu `#400+`):
+
+- **Bit-exact 3D MoE codec verified**: `pack(unpack(raw)) == raw` passed on **24 sampled** 3D MoE tensors (`12 Q2_K + 12 Q3_K` out of `144` total: `96 Q2_K + 48 Q3_K`).
+- **AutoKL-DP plan** (`11.25 GB`, **`-0.04%` smaller** than Uniform `Q2_K`): `output_head=Q6_K`, `token_embd=Q6_K`, `attn_out=Q5_K`, `attn_qkv=Q4_K`, `moe_routed_boundary=IQ3_S`, `moe_routed_middle=Q2_K` (zero regex conflicts). *Note: all Qwen3-30B-A3B variants share the public third-party `imatrix_unsloth.dat` (disjointness vs WikiText-2 cannot be certified for third-party imatrix; FineWeb-Edu `#400+` provides an identical held-out evaluation).*
+
+![Qwen3-30B-A3B MoE WikiText-2 Iso-Byte Arena](assets/qwen3_30b_moe_wt2_arena.svg)
+
+![Qwen3-30B-A3B MoE FineWeb-Edu Iso-Byte Arena](assets/qwen3_30b_moe_fineweb_arena.svg)
+
+| Benchmark | Variant | Size (GB) | Δ Size | Mean KLD ± SE ↓ | Δ KLD | P99 KLD ↓ | P99.9 KLD ↓ | Same Top-1 ↑ | PPL ↓ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **WikiText-2 test** | Baseline Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.1959 ± 0.0052` | +0.00% | 2.2190 | 5.7608 | 83.09% | 8.574 |
+| (`Q8_0` PPL `7.664`) | Baseline Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2235 ± 0.0057` | +14.09% | 2.3055 | 5.9006 | 81.64% | 8.605 |
+| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1363 ± 0.0042`** | **`-30.42%`** (`z=8.93σ`) | **1.5148** (`-31.74%`) | **5.2175** | **86.41%** (`+3.32pp`) | **8.152** |
+| **FineWeb-Edu `#400+`** | Baseline Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.2374 ± 0.0080` | +0.00% | 3.9453 | 8.4829 | 82.89% | 10.075 |
+| (`Q8_0` PPL `8.026`) | Baseline Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2642 ± 0.0082` | +11.28% | 4.3150 | **6.9512** | 81.65% | 10.106 |
+| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1785 ± 0.0069`** | **`-24.82%`** (`z=5.58σ`) | **3.0904** (`-21.67%`) | 7.8688 | **85.31%** (`+2.41pp`) | **9.257** |
+
+*Full verified JSON: [benchmarks/qwen3_30b_moe_isobyte.json](benchmarks/qwen3_30b_moe_isobyte.json). Reproducible via [`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py). Note: isolated `Max KLD` ticked up slightly (`7.59 → 9.28` on WikiText-2, `10.40 → 12.99` on FineWeb-Edu) while Mean/P99/P99.9 KLD, Same-Top-1, and PPL all improved substantially (`46.4%` of the `Q2_K → Q8_0` WikiText-2 PPL gap closed at `-0.04%` smaller file size).*
+
+### Cross-Architecture Systems Case Study: `ne0 % 256` Block-Alignment Modeling (`Gemma-4-26B-A4B`)
+
+On `master-is-six/Jumping-Omni-Gemma-4-26B-A4B-Uncensored-GGUF` (128-expert MoE with `ffn_down_exps.weight` having `ne0 = 704`, which is divisible by `32` but not `QK_K = 256`), upstream `llama-quantize` silently promotes K-Quant/IQ requests on `ffn_down_exps` to `IQ4_NL` (`4.50 bpw`). An alignment-unaware DP planner overshot the `10.58 GB` budget by **`+12.28%`** (`11.88 GB`, automatically flagged `BLOAT` by `IsoByte-Arena`). Adding per-tensor `ne0 % 256` fallback accounting in `AutoKL-DP` reduced actual `llama-quantize` file-size error to **`-0.009%`** (`10.5818 GB` vs `10.5827 GB` baseline; full case study in [benchmarks/gemma4_26b_ne0_alignment.json](benchmarks/gemma4_26b_ne0_alignment.json)).
+
+---
+
 ## Key Engineering Finding: Why Naive Hessian Refinement Fails Out-of-Domain
 
 During development, we ran an explicit strict-OOD ablation that exposed a subtle failure mode in standard GPTQ-style additive ridge damping (`H + 0.05 · mean(diag(H)) · I`) on SwiGLU / Gated DeltaNet models (`Qwen3.5-9B`):
@@ -79,7 +108,7 @@ During development, we ran an explicit strict-OOD ablation that exposed a subtle
 
 *Development ablation runs reproducible via `scripts/run_cloud_9b_gate.py` with `JF_DIAG_SHRINK=0 JF_MAX_Q_STEP=-1 JF_POLISH_SCALES={0,1}` vs default `JF_DIAG_SHRINK=0.25 JF_MAX_Q_STEP=1 JF_POLISH_SCALES=0`.*
 
-**Why it happens:** SwiGLU `ffn_down` activations span `10,000×` variance across channels. Scalar additive damping (`0.05 · mean(diag(H)) · I`) leaves large outlier off-diagonals ~99.97% unregularized, allowing unconstrained coordinate descent to jump `±2..±3` quantization bins to memorize calibration-domain correlations (looking great in-domain at `-14.98%` on WikiText-2 train → test, while **regressing `+2.30%` strictly out-of-domain**).
+**Why it happens:** SwiGLU `ffn_down` activations span `10,000×` variance across channels. Scalar additive damping (`0.05 · mean(diag(H)) · I`) leaves large outlier off-diagonals ~99.995% unregularized, allowing unconstrained coordinate descent to jump `±2..±3` quantization bins to memorize calibration-domain correlations (looking great in-domain at `-14.98%` on WikiText-2 train → test, while **regressing `+2.30%` strictly out-of-domain**).
 
 Replacing additive damping with **scale-invariant Ledoit-Wolf diagonal shrinkage** (`H_reg = (1 - s) H + s diag(H) + λ I`, default `s = 0.25`) and an **AdaRound / BRECQ trust-region bound** (`|q - q_init| <= 1`, keeping `llama-quantize --imatrix` scales anchored by default) eliminated the nullspace blowup and flipped strict-OOD WikiText-2 from `+2.30%` regression to **`-6.64%` KLD / `-8.21%` P99 / `+0.54pp` Top-1** — while delivering **`-9.65%` KLD / `+1.04pp` Top-1** on disjoint FineWeb-Edu.
 
@@ -87,7 +116,7 @@ Replacing additive damping with **scale-invariant Ledoit-Wolf diagonal shrinkage
 > **Honest Scope & Caveats (Read Before Deploying)**
 > 1. **Extreme isolated tail tokens**: While Mean KLD, P99 KLD, Same-Top-1, and PPL all improved consistently across both benchmarks at `0 bytes` delta, isolated extreme quantiles ticked up slightly (`WikiText-2 99.9% KLD: 3.67 → 4.86`; `FineWeb-Edu Max KLD: 9.09 → 9.85`).
 > 2. **Scalar K-Quants only (not vector IQ codebooks)**: `KQuant-Refine` natively targets bit-exact `block_q2_K` (`84B/256w`) and `block_q3_K` (`110B/256w`) layouts in `llama.cpp`. Vector-codebook `IQ1_*` / `IQ2_*` / `IQ3_*` grids (E8 lattice / codebook indices) are intentionally outside `KQuant-Refine` scope and are instead scheduled cleanly by `AutoKL-DP` via upstream `llama-quantize --imatrix`.
-> 3. **`AutoKL-DP` Prior-Only vs Measured `--kl-profile-json` / MoE**: In prior-only mode (no empirical sensitivity scan) on Dense `Qwen3.5-9B`, `AutoKL-DP` beat uniform `Q2_K` across all four metrics on FineWeb-Edu (`-0.69%` KLD, `-5.07%` P99, `+0.61pp` Top-1, `-0.23%` smaller), while trading `+3.16%` Mean KLD on WikiText-2 for lower PPL (`8.236` vs `8.313`) and lower P99/Max KLD because it protects the 248K `token_embd` (`+227 MiB`) and native `blk.32` MTP head (`+16 MiB`). Its largest mixed-precision gains come from passing an empirical `--kl-profile-json` or targeting sparse MoE models (35B+ MoE real-GPU benchmarks planned next).
+> 3. **`AutoKL-DP` Dense vs Sparse MoE**: In prior-only mode on Dense `Qwen3.5-9B`, `AutoKL-DP` beat uniform `Q2_K` across all four metrics on FineWeb-Edu (`-0.69%` KLD, `-5.07%` P99, `+0.61pp` Top-1, `-0.23%` smaller), while trading `+3.16%` Mean KLD on WikiText-2 for lower PPL (`8.236` vs `8.313`) and lower P99/Max KLD because it protects the 248K `token_embd` (`+227 MiB`) and native `blk.32` MTP head (`+16 MiB`). On Sparse MoE (`Qwen3-30B-A3B`), the exact same prior-only DP achieves **`-30.42%` WikiText-2 KLD / `-24.82%` FineWeb-Edu KLD** at `-0.04%` smaller size.
 > 4. **Zero-rotation iron rule**: Never apply global Hadamard / online rotations before `llama-quantize --imatrix` — standard `llama.cpp` K-Quants assume axis-aligned imatrix statistics.
 
 ---
@@ -183,7 +212,21 @@ Jumping-Forge is developed and used in production for the open-weight **Jumping*
 
 ---
 
-## License & Attribution
+## Citation & License
+
+If you use Jumping-Forge or its empirical quantization findings, please cite the Zenodo technical preprint ([`10.5281/zenodo.25171690`](https://doi.org/10.5281/zenodo.25171690)):
+
+```bibtex
+@misc{litangking2026jumpingforge,
+  title   = {Jumping-Forge: Scale-Invariant Trust-Region K-Quant Refinement and Iso-Byte Pareto Compilation for Post-Trained Dense and MoE LLMs},
+  author  = {litangking},
+  year    = {2026},
+  month   = dec,
+  version = {1.1.0},
+  doi     = {10.5281/zenodo.25171690},
+  url     = {https://doi.org/10.5281/zenodo.25171690}
+}
+```
 
 - Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 - Clean-room implementation with zero code copied from unlicensed third-party quantization repositories. `block_q2_K` / `block_q3_K` binary struct layouts and scalar reference test vectors conform to the public MIT-licensed upstream [`llama.cpp`](https://github.com/ggml-org/llama.cpp) specification (attributed in [NOTICE](NOTICE)).

@@ -156,5 +156,7 @@ def test_cli_all_subcommands_end_to_end(tmp_path: Path, capsys) -> None:
     assert svg_out.exists()
 
     # 8. doctor
+    from jumping_forge import __version__
+
     assert main(["doctor"]) == 0
-    assert json.loads(capsys.readouterr().out)["jumping_forge_version"] == "1.0.0"
+    assert json.loads(capsys.readouterr().out)["jumping_forge_version"] == __version__

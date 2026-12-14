@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="276" viewBox="0 0 960 276" style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0b0d12;">
+<rect x="1" y="1" width="958" height="274" rx="10" fill="#0b0d12" stroke="#27272a" stroke-width="2"/>
+<text x="22" y="34" fill="#f8fafc" font-size="17" font-weight="700">Jumping-Forge · Qwen3-30B-A3B MoE FineWeb-Edu Iso-Byte Arena</text>
+<text x="22" y="55" fill="#94a3b8" font-size="12">Strict Iso-Byte Gate (&lt;= +0.50% vs baseline) · Lower Mean KLD is better · Winner: Jumping-Forge AutoKL-DP (MoE)</text>
+<text x="22" y="98" fill="#e2e8f0" font-size="13" font-weight="600">Baseline Uniform Q2_K (imatrix)</text>
+<text x="22" y="115" fill="#94a3b8" font-size="11">11.26 GB (+0.00%) · Top-1 82.89%</text>
+<rect x="360" y="86" width="365.0" height="24" rx="5" fill="#18181b"/>
+<rect x="360" y="86" width="328.0" height="24" rx="5" fill="#3b82f6"/>
+<text x="737" y="103" fill="#f8fafc" font-size="12" font-weight="700">KLD 0.2374 (+0.00%)</text>
+<text x="22" y="152" fill="#e2e8f0" font-size="13" font-weight="600">Jumping-Forge AutoKL-DP (MoE)</text>
+<text x="22" y="169" fill="#94a3b8" font-size="11">11.25 GB (-0.04%) · Top-1 85.31%</text>
+<rect x="360" y="140" width="365.0" height="24" rx="5" fill="#18181b"/>
+<rect x="360" y="140" width="246.6" height="24" rx="5" fill="#10b981"/>
+<text x="737" y="157" fill="#f8fafc" font-size="12" font-weight="700">KLD 0.1785 (WINNER -24.82%)</text>
+<text x="22" y="206" fill="#e2e8f0" font-size="13" font-weight="600">Baseline Uniform IQ2_M (imatrix)</text>
+<text x="22" y="223" fill="#94a3b8" font-size="11">10.17 GB (-9.67%) · Top-1 81.65%</text>
+<rect x="360" y="194" width="365.0" height="24" rx="5" fill="#18181b"/>
+<rect x="360" y="194" width="365.0" height="24" rx="5" fill="#3b82f6"/>
+<text x="737" y="211" fill="#f8fafc" font-size="12" font-weight="700">KLD 0.2641 (+11.28%)</text>
+</svg>

@@ -236,13 +236,19 @@ def main() -> int:
     q2_tensors = [n for n, t in q2_reader.tensors.items() if t.ggml_type == GGMLType.Q2_K]
     q3_tensors = [n for n, t in q2_reader.tensors.items() if t.ggml_type == GGMLType.Q3_K]
     print(f"  Discovered {len(q2_tensors)} Q2_K + {len(q3_tensors)} Q3_K tensors in {base_q2_gguf.name}", flush=True)
-    for tname in q2_tensors[:10]:
+    q2_checked = q2_tensors[:10]
+    q3_checked = q3_tensors[:10]
+    for tname in q2_checked:
         raw = q2_reader.read_tensor_bytes(tname)
         assert pack_q2_k_components(*unpack_q2_k_components(raw)) == raw
-    for tname in q3_tensors[:10]:
+    for tname in q3_checked:
         raw = q2_reader.read_tensor_bytes(tname)
         assert pack_q3_k_components(*unpack_q3_k_components(raw)) == raw
-    print("  [PASS] Bit-exact Q2_K & Q3_K pack(unpack(raw)) == raw verified on real llama.cpp output!", flush=True)
+    print(
+        f"  [PASS] Bit-exact Q2_K & Q3_K pack(unpack(raw)) == raw verified on "
+        f"{len(q2_checked)}/{len(q2_tensors)} Q2_K + {len(q3_checked)}/{len(q3_tensors)} Q3_K sampled tensors!",
+        flush=True,
+    )
 
     print("[3/6] Computing Q8_0 WikiText-2 reference logits & Baseline Q2_K KLD...", flush=True)
     wt_path, calib_texts, calib_source = _prepare_wikitext2_and_strict_ood_calib(work)

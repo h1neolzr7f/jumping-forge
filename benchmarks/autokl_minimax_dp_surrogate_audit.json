@@ -1,0 +1,194 @@
+{
+  "schema": "project/v1",
+  "title": "Jumping-Forge AutoKL-Minimax-DP Surrogate Replay Audit (Qwen3-30B-A3B)",
+  "verification_scope": "local_comparison",
+  "source_type": "surrogate_replay",
+  "live_gpu_verified": false,
+  "source_artifacts": {
+    "qwen3_30b_moe_isobyte_json": "benchmarks/qwen3_30b_moe_isobyte.json",
+    "qwen3_30b_moe_isobyte_sha256": "405273322d8c844138291743b56e156de906dc9631a4569aad5e08d74441be27",
+    "quant_base_q2k_log": "cloud_artifacts/gate4_qwen3_moe/quant_base_q2k.log",
+    "quant_base_q2k_log_sha256": "774a7dbef12dc1bee20c82f56bcc79a501754b7555a6bc368f42bdb7f7d791a3",
+    "quant_autokl_dp_log": "cloud_artifacts/gate4_qwen3_moe/quant_autokl_dp.log",
+    "quant_autokl_dp_log_sha256": "c7281caa7b6dcc042ff100a05b05d2df79237cd4e266d70f367665dc21c0efa9",
+    "total_tensors_parsed": 579,
+    "quantizable_vram_tensors": 338
+  },
+  "root_cause_diagnosis": {
+    "observed_live_gpu_regression_in_qwen3_30b_moe_isobyte": {
+      "wikitext2_max_kld": {
+        "baseline_q2_k": 7.587289,
+        "autokl_dp": 9.283408,
+        "delta_pct": 22.3547
+      },
+      "fineweb_max_kld": {
+        "baseline_q2_k": 10.395739,
+        "autokl_dp": 12.992485,
+        "delta_pct": 24.979
+      }
+    },
+    "structural_mechanism": "Parsed 579-tensor diff between quant_base_q2k.log and quant_autokl_dp.log shows ONLY ONE tensor class was downgraded by AutoKL-DP relative to Baseline Uniform Q2_K: all 38 middle-layer SwiGLU expert down-projections (blk.{5..42}.ffn_down_exps.weight, 7.65B params) were dropped from Q3_K (3.4375 bpw, 82.50 MiB each) to Q2_K (2.625 bpw, 63.00 MiB each), inflating their per-tensor surrogate KL by +91.11% to fund dense attention/embedding upgrades.",
+    "mitigation_implemented": "AutoKL-Minimax-DP adds opt-in SwiGLU ffn_down group splitting (`split_ffn_down=True`), per-role/group bitwidth floors (`min_bits_floor`), hard per-tensor KL ceilings (`max_tensor_kl_cap`), and exact lexicographic Minimax-then-Additive DP (`auto_minimax=True`)."
+  },
+  "plans": {
+    "qwen3_30b_default_prior_1x": {
+      "description": "Unmodified Jumping-Forge ROLE_SENSITIVITY_PRIOR (ffn_down multiplier = 1.0x)",
+      "down_sensitivity_multiplier": 1.0,
+      "minimax_assignments": {
+        "attn_out": "Q4_K",
+        "attn_qkv": "Q5_K",
+        "moe_routed_boundary": "IQ3_XXS",
+        "moe_routed_boundary_down": "IQ3_S",
+        "moe_routed_middle": "IQ2_XS",
+        "moe_routed_middle_down": "IQ3_S",
+        "output_head": "Q6_K",
+        "token_embd": "Q6_K"
+      },
+      "minimax_used_bytes": 11256834592,
+      "baseline_bytes": 11258610208,
+      "autokl_dp_bytes": 11253688864,
+      "minimax_cap_used": 0.031868
+    },
+    "qwen3_30b_swiglu_down_2x": {
+      "description": "SwiGLU outlier-aware surrogate (ffn_down_exps sensitivity = 2.0x vs gate/up, reflecting upstream llama.cpp Q3_K protection and 9B Hessian findings)",
+      "down_sensitivity_multiplier": 2.0,
+      "minimax_assignments": {
+        "attn_out": "Q3_K",
+        "attn_qkv": "Q3_K",
+        "moe_routed_boundary": "IQ3_XXS",
+        "moe_routed_boundary_down": "IQ4_XS",
+        "moe_routed_middle": "IQ2_XS",
+        "moe_routed_middle_down": "IQ3_S",
+        "output_head": "Q6_K",
+        "token_embd": "Q5_K"
+      },
+      "minimax_used_bytes": 11236741664,
+      "baseline_bytes": 11258610208,
+      "autokl_dp_bytes": 11253688864,
+      "minimax_cap_used": 0.031868
+    }
+  },
+  "gpu_verification_protocol": {
+    "status": "NOT_YET_RUN_ON_LIVE_30B_GPU",
+    "hardware_required": "Colab A100 40GB/80GB (or equivalent GPU capable of Qwen3-30B-A3B Q8_0 inference + llama-quantize)",
+    "commands": [
+      "jumping-forge plan Qwen3-30B-A3B-Q8_0.gguf --vram-gib 10.485 --split-ffn-down --auto-minimax --out-json minimax_plan.json",
+      "llama-quantize --allow-requantize --imatrix imatrix_unsloth.dat <minimax_plan_flags> Qwen3-30B-A3B-Q8_0.gguf autokl-minimax-dp.gguf Q4_K_M",
+      "llama-perplexity -m autokl-minimax-dp.gguf -f <eval_corpus.txt> --chunks 32 -ngl 99 --kl-divergence --kl-divergence-base <q8_base.kld>"
+    ],
+    "falsification_criteria": "On fresh unseen documents (matched token count, disjoint from imatrix calibration), verify whether AutoKL-Minimax-DP keeps file size <= +0.5% AND reduces mean_kld/p99_kld WITHOUT regressing token-level max_kld or worst-document KLD relative to Baseline Uniform Q2_K."
+  },
+  "studies": [
+    {
+      "id": "quant_surrogate",
+      "baseline": "Baseline Uniform Q2_K (imatrix)",
+      "primary": "mean_kl",
+      "unit": "338 quantizable tensors of Qwen3-30B-A3B (surrogate replay, NOT live 30B GPU tokens)",
+      "metrics": {
+        "mean_kl": {
+          "field": "信息论(代理)",
+          "unit": "surrogate_KL",
+          "goal": "min"
+        },
+        "p95_kl": {
+          "field": "统计(代理)",
+          "unit": "surrogate_KL",
+          "goal": "min"
+        },
+        "p99_kl": {
+          "field": "统计(代理)",
+          "unit": "surrogate_KL",
+          "goal": "min"
+        },
+        "max_kl": {
+          "field": "尾部风险(代理)",
+          "unit": "surrogate_KL",
+          "goal": "min"
+        },
+        "ffn_down_max_kl": {
+          "field": "SwiGLU下投影尾部(代理)",
+          "unit": "surrogate_KL",
+          "goal": "min"
+        },
+        "size_delta_pct": {
+          "field": "存储预算",
+          "unit": "%",
+          "goal": "min",
+          "max": 0.5
+        }
+      },
+      "factors": [
+        {
+          "field": "信息论",
+          "change": "Exact lexicographic minimax ceiling C* over per-tensor KL (`auto_minimax=True`)",
+          "prediction": "Eliminates worst-case per-tensor distortion blowup at equal or smaller total byte count"
+        },
+        {
+          "field": "运筹学",
+          "change": "Separate SwiGLU `ffn_down_exps` (`split_ffn_down=True`) with `min_bits_floor >= 3.4375` (`Q3_K`/`IQ3_S`)",
+          "prediction": "Prevents middle-layer `ffn_down_exps` bit-starvation (`Q3_K -> Q2_K`) while retaining net mean-KL reduction"
+        }
+      ],
+      "control": "Exact 579-tensor Qwen3-30B-A3B topology parsed from archived llama-quantize logs; identical total byte budget ceiling (11,258,610,208 B, <= +0.5% iso-byte gate). Surrogate replay ONLY (verification_scope=local_comparison, source_type=surrogate_replay); live 30B GPU token-level max_kld remains unverified until Colab/A100 rerun.",
+      "checks": [
+        "live_30b_gpu_kld_rerun",
+        "unseen_document_tail_quantiles",
+        "task_accuracy"
+      ],
+      "cases": {
+        "qwen3_30b_default_prior_1x": {
+          "Baseline Uniform Q2_K (imatrix)": {
+            "mean_kl": 0.012298,
+            "p95_kl": 0.044714,
+            "p99_kl": 0.044714,
+            "max_kl": 0.307147,
+            "ffn_down_max_kl": 0.023397,
+            "size_delta_pct": 0.0
+          },
+          "AutoKL-DP (Mean-Only)": {
+            "mean_kl": 0.01079,
+            "p95_kl": 0.024841,
+            "p99_kl": 0.024841,
+            "max_kl": 0.029952,
+            "ffn_down_max_kl": 0.024841,
+            "size_delta_pct": -0.043712
+          },
+          "AutoKL-Minimax-DP (Tail-Guarded)": {
+            "mean_kl": 0.011517,
+            "p95_kl": 0.031868,
+            "p99_kl": 0.031868,
+            "max_kl": 0.031868,
+            "ffn_down_max_kl": 0.023397,
+            "size_delta_pct": -0.015771
+          }
+        },
+        "qwen3_30b_swiglu_down_2x": {
+          "Baseline Uniform Q2_K (imatrix)": {
+            "mean_kl": 0.014452,
+            "p95_kl": 0.044714,
+            "p99_kl": 0.046794,
+            "max_kl": 0.307147,
+            "ffn_down_max_kl": 0.046794,
+            "size_delta_pct": 0.0
+          },
+          "AutoKL-DP (Mean-Only)": {
+            "mean_kl": 0.014275,
+            "p95_kl": 0.049682,
+            "p99_kl": 0.049682,
+            "max_kl": 0.049682,
+            "ffn_down_max_kl": 0.049682,
+            "size_delta_pct": -0.043712
+          },
+          "AutoKL-Minimax-DP (Tail-Guarded)": {
+            "mean_kl": 0.013519,
+            "p95_kl": 0.031868,
+            "p99_kl": 0.031868,
+            "max_kl": 0.031868,
+            "ffn_down_max_kl": 0.025997,
+            "size_delta_pct": -0.194238
+          }
+        }
+      }
+    }
+  ]
+}

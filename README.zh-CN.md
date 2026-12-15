@@ -70,7 +70,7 @@ flowchart LR
 
 ## 真卡稀疏 MoE 等字节实测战报（`Qwen3-30B-A3B`, 128 专家）
 
-在 128 专家稀疏 MoE 架构上（稀疏专家占去绝大部分字节、而注意力/词表/边界层主导 KL 敏感度），**零样本纯先验 `AutoKL-DP`** 在真实上游 `llama.cpp` 上展现出巨大等字节红利（`unsloth/Qwen3-30B-A3B-GGUF` `Q8_0` 源 + `imatrix_unsloth.dat`，`--allow-requantize`，`32 chunks × 512 tokens`，健康参考 `Q8_0` PPL：WikiText-2 `7.664`、独立 FineWeb-Edu `#400+` `8.026`）：
+在 128 专家稀疏 MoE 架构上（稀疏专家占去绝大部分字节、而注意力/词表/边界层主导平均 KL 敏感度），**零样本纯先验 `AutoKL-DP`（仅优化加性平均 KL）**在真实上游 `llama.cpp` 上显著降低了 `Mean KLD`、`P99 KLD`、`P99.9 KLD` 与 `PPL` 并提升了 `Same Top-1`（`unsloth/Qwen3-30B-A3B-GGUF` `Q8_0` 源 + `imatrix_unsloth.dat`，`--allow-requantize`，`32 chunks × 512 tokens`，参考 `Q8_0` PPL：WikiText-2 `7.664`、独立 FineWeb-Edu `#400+` `8.026`），**但同时在两套语料上均引发了显著的 `Max KLD` 尾部退步**（WikiText-2 `+22.35%`、FineWeb-Edu `+24.98%`，`research-harness claim-check --claim no-regression` 返回 `exit=2`）：
 
 - **3D MoE 位精确编解码验证**：抽样验证 **24** 个 3D MoE 张量（`12 Q2_K + 12 Q3_K`，全模型共 `144` 个：`96 Q2_K + 48 Q3_K`）均通过 `pack(unpack(raw)) == raw` 逐比特无损校验。
 - **`AutoKL-DP` 规划配方**（`11.25 GB`，比 Uniform `Q2_K` **还小 `-0.04%`**）：`output_head=Q6_K`, `token_embd=Q6_K`, `attn_out=Q5_K`, `attn_qkv=Q4_K`, `moe_routed_boundary=IQ3_S`, `moe_routed_middle=Q2_K`（0 正则冲突）。*注：Qwen3-30B-A3B 各变体共用公开第三方 `imatrix_unsloth.dat`（无法独立证明其与 WikiText-2 零重叠，FineWeb-Edu `#400+` 提供统一留出对比）。*
@@ -79,16 +79,16 @@ flowchart LR
 
 ![Qwen3-30B-A3B MoE FineWeb-Edu Iso-Byte Arena](assets/qwen3_30b_moe_fineweb_arena.svg)
 
-| 评测基准 | 方案 | 体积 (GB) | 体积差 | Mean KLD ± SE ↓ | Δ KLD | P99 KLD ↓ | P99.9 KLD ↓ | Same Top-1 ↑ | PPL ↓ |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **WikiText-2 test** | 基线 Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.1959 ± 0.0052` | +0.00% | 2.2190 | 5.7608 | 83.09% | 8.574 |
-| (`Q8_0` PPL `7.664`) | 基线 Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2235 ± 0.0057` | +14.09% | 2.3055 | 5.9006 | 81.64% | 8.605 |
-| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1363 ± 0.0042`** | **`-30.42%`** (`z=8.93σ`) | **1.5148** (`-31.74%`) | **5.2175** | **86.41%** (`+3.32pp`) | **8.152** |
-| **FineWeb-Edu `#400+`** | 基线 Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.2374 ± 0.0080` | +0.00% | 3.9453 | 8.4829 | 82.89% | 10.075 |
-| (`Q8_0` PPL `8.026`) | 基线 Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2642 ± 0.0082` | +11.28% | 4.3150 | **6.9512** | 81.65% | 10.106 |
-| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1785 ± 0.0069`** | **`-24.82%`** (`z=5.58σ`) | **3.0904** (`-21.67%`) | 7.8688 | **85.31%** (`+2.41pp`) | **9.257** |
+| 评测基准 | 方案 | 体积 (GB) | 体积差 | Mean KLD ± SE ↓ | Δ KLD | P99 KLD ↓ | P99.9 KLD ↓ | Max KLD ↓ | Same Top-1 ↑ | PPL ↓ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **WikiText-2 test** | 基线 Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.1959 ± 0.0052` | +0.00% | 2.2190 | 5.7608 | **7.5873** | 83.09% | 8.574 |
+| (`Q8_0` PPL `7.664`) | 基线 Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2235 ± 0.0057` | +14.09% | 2.3055 | 5.9006 | 8.6729 (`+14.31%`) | 81.64% | 8.605 |
+| | Jumping-Forge `AutoKL-DP` (MoE, 仅均值) | **11.25** | **-0.04%** | **`0.1363 ± 0.0042`** | **`-30.42%`** (`z=8.93σ`) | **1.5148** (`-31.74%`) | **5.2175** | 9.2834 (**`+22.35%` 退步**) | **86.41%** (`+3.32pp`) | **8.152** |
+| **FineWeb-Edu `#400+`** | 基线 Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.2374 ± 0.0080` | +0.00% | 3.9453 | 8.4829 | 10.3957 | 82.89% | 10.075 |
+| (`Q8_0` PPL `8.026`) | 基线 Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2642 ± 0.0082` | +11.28% | 4.3150 | **6.9512** | **10.3808** (`-0.14%`) | 81.65% | 10.106 |
+| | Jumping-Forge `AutoKL-DP` (MoE, 仅均值) | **11.25** | **-0.04%** | **`0.1785 ± 0.0069`** | **`-24.82%`** (`z=5.58σ`) | **3.0904** (`-21.67%`) | 7.8688 | 12.9925 (**`+24.98%` 退步**) | **85.31%** (`+2.41pp`) | **9.257** |
 
-*原始审计 JSON：[benchmarks/qwen3_30b_moe_isobyte.json](benchmarks/qwen3_30b_moe_isobyte.json)，复现脚本：[`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py)。注：极端孤立 `Max KLD` 略有微升（WikiText-2 `7.59 → 9.28`、FineWeb-Edu `10.40 → 12.99`），但 Mean / P99 / P99.9 KLD、Same Top-1 与 PPL 全线大胜（在 `-0.04%` 更小体积下直接抹平了 `46.4%` 的 WikiText-2 `Q2_K → Q8_0` 困惑度落差）。*
+*原始审计 JSON：[benchmarks/qwen3_30b_moe_isobyte.json](benchmarks/qwen3_30b_moe_isobyte.json)，复现脚本：[`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py)。**尾部退步说明与缓解方案**：仅优化加性均值 KL 的 `AutoKL-DP` 将全部 38 个中间层 `ffn_down_exps.weight`（`blk.{5..42}`）从基线 `Q3_K`（`3.4375 bpw`）降档为 `Q2_K`（`2.625 bpw`），导致两套语料的 `Max KLD` 均上升（WikiText-2 `7.5873 → 9.2834`、`+22.35%`；FineWeb-Edu `10.3957 → 12.9925`、`+24.98%`；`research-harness claim-check --claim no-regression` 返回 `exit=2`）。新增的 `AutoKL-Minimax-DP`（`--split-ffn-down --auto-minimax` / `solve_minimax_mckp_dp`）已在本地代理回放中消除该逐张量尾部放大（[benchmarks/autokl_minimax_dp_surrogate_audit.json](benchmarks/autokl_minimax_dp_surrogate_audit.json)，`verification_scope = "local_comparison"`、`source_type = "surrogate_replay"`，`claim-check` 返回 `exit=0`）；真实 30B GPU 逐 token `Max KLD` 与新文档长尾复验仍待在 Colab/A100 上独立执行。*
 
 ### 跨架构系统案例：`ne0 % 256` 块对齐回退建模（`Gemma-4-26B-A4B`）
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -157,6 +158,32 @@ class TopologySummary:
 
 
 @dataclass(frozen=True)
+class MinimaxDPResult:
+    """Result of tail-guarded / minimax Pareto MCKP DP (`AutoKL-Minimax-DP`)."""
+
+    assignments: dict[str, str]
+    used_bytes: int
+    total_kl: float
+    max_tensor_kl: float
+    p95_tensor_kl: float
+    p99_tensor_kl: float
+    minimax_cap_used: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "assignments": dict(self.assignments),
+            "used_bytes": self.used_bytes,
+            "total_kl": round(self.total_kl, 6),
+            "max_tensor_kl": round(self.max_tensor_kl, 6),
+            "p95_tensor_kl": round(self.p95_tensor_kl, 6),
+            "p99_tensor_kl": round(self.p99_tensor_kl, 6),
+            "minimax_cap_used": (
+                None if self.minimax_cap_used is None else round(self.minimax_cap_used, 6)
+            ),
+        }
+
+
+@dataclass(frozen=True)
 class AutoKLPlan:
     architecture: str
     target_vram_bytes: int
@@ -169,9 +196,11 @@ class AutoKLPlan:
     group_kl: dict[str, float]
     llama_quantize_args: list[str]
     warnings: list[str] = field(default_factory=list)
+    max_tensor_kl: float | None = None
+    tail_guard_config: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "architecture": self.architecture,
             "target_vram_gib": round(self.target_vram_bytes / (1024**3), 3),
             "planned_vram_gib": round(self.planned_vram_bytes / (1024**3), 3),
@@ -184,6 +213,11 @@ class AutoKLPlan:
             "llama_quantize_args": list(self.llama_quantize_args),
             "warnings": list(self.warnings),
         }
+        if self.max_tensor_kl is not None:
+            out["max_tensor_kl"] = round(self.max_tensor_kl, 6)
+        if self.tail_guard_config is not None:
+            out["tail_guard_config"] = dict(self.tail_guard_config)
+        return out
 
 
 def classify_gguf_tensor(
@@ -536,20 +570,27 @@ def build_groups_from_topology(
     empirical_kl_overrides: Mapping[str, Mapping[str, float]] | None = None,
     protect_boundaries: bool = True,
     per_layer_ffn_granularity: bool = False,
+    split_ffn_down: bool = False,
 ) -> list[TensorGroupSpec]:
     """Build priority-ordered MCKP DP tensor groups from any inspected GGUF topology."""
     buckets: dict[str, list[ClassifiedTensor]] = {}
     for ct in classified:
         if not ct.vram_resident or not ct.quantizable:
             continue
+        is_ffn_down = (
+            split_ffn_down
+            and ct.role.startswith(("moe_routed", "dense_ffn"))
+            and "ffn_down" in ct.name.lower()
+        )
+        base_gid = f"{ct.role}_down" if is_ffn_down else ct.role
         if (
             per_layer_ffn_granularity
             and ct.layer_idx is not None
             and ct.role.startswith(("moe_routed", "dense_ffn"))
         ):
-            gid = f"{ct.role}_L{ct.layer_idx}"
+            gid = f"{base_gid}_L{ct.layer_idx}"
         else:
-            gid = ct.role
+            gid = base_gid
         buckets.setdefault(gid, []).append(ct)
 
     # Sort strictly by First-Match priority (mtp_draft & output_head FIRST, never alphabetical!)
@@ -607,37 +648,104 @@ def build_groups_from_topology(
     return groups
 
 
-def solve_pareto_mckp_dp(
+def _validate_nonneg_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be a non-negative integer, got {value!r} ({type(value).__name__})")
+    iv = int(value)
+    if iv < 0:
+        raise ValueError(f"{name} must be >= 0, got {iv}")
+    return iv
+
+
+def _validate_pos_int(value: Any, name: str) -> int:
+    iv = _validate_nonneg_int(value, name)
+    if iv <= 0:
+        raise ValueError(f"{name} must be > 0, got {iv}")
+    return iv
+
+
+def _validate_finite_float(value: Any, name: str, *, allow_zero: bool = True) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"{name} must be a finite number, got {value!r} ({type(value).__name__})")
+    fv = float(value)
+    if not math.isfinite(fv):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    if allow_zero:
+        if fv < 0.0:
+            raise ValueError(f"{name} must be >= 0, got {fv}")
+    else:
+        if fv <= 0.0:
+            raise ValueError(f"{name} must be > 0, got {fv}")
+    return fv
+
+
+def _validate_group_specs(groups: Sequence[TensorGroupSpec]) -> None:
+    for g in groups:
+        if not g.candidate_tiers:
+            raise ValueError(f"Group {g.group_id!r} has no candidate_tiers")
+        for t in g.candidate_tiers:
+            if t not in g.bytes_by_tier:
+                raise ValueError(f"Group {g.group_id!r} missing bytes_by_tier entry for tier {t!r}")
+            if t not in g.kl_by_tier:
+                raise ValueError(f"Group {g.group_id!r} missing kl_by_tier entry for tier {t!r}")
+            _validate_pos_int(g.bytes_by_tier[t], f"{g.group_id}.bytes_by_tier[{t!r}]")
+            _validate_finite_float(g.kl_by_tier[t], f"{g.group_id}.kl_by_tier[{t!r}]", allow_zero=True)
+
+
+def _group_per_tensor_kl(group: TensorGroupSpec, tier: str) -> float:
+    n_tensors = max(1, len(group.tensor_names))
+    return float(group.kl_by_tier[tier]) / float(n_tensors)
+
+
+def _tier_effective_bpw_for_group(group: TensorGroupSpec, tier: str) -> float:
+    if tier in TIER_EFFECTIVE_BPW:
+        return TIER_EFFECTIVE_BPW[tier]
+    if group.numel > 0:
+        return (int(group.bytes_by_tier[tier]) * 8.0) / float(group.numel)
+    raise ValueError(f"Cannot determine effective bitwidth for custom tier {tier!r} in group {group.group_id!r}")
+
+
+def _resolve_group_float_bound(
+    bound: float | Mapping[str, float] | None,
+    group: TensorGroupSpec,
+    name: str,
+) -> float | None:
+    if bound is None:
+        return None
+    if isinstance(bound, Mapping):
+        raw: Any = None
+        if group.group_id in bound:
+            raw = bound[group.group_id]
+        elif group.role in bound:
+            raw = bound[group.role]
+        elif "*" in bound:
+            raw = bound["*"]
+        else:
+            return None
+        return _validate_finite_float(raw, f"{name}[{group.group_id!r}]", allow_zero=True)
+    return _validate_finite_float(bound, name, allow_zero=True)
+
+
+def _solve_unconstrained_pareto_mckp_dp(
     groups: Sequence[TensorGroupSpec],
-    target_vram_bytes: int,
-    fixed_overhead_bytes: int = 0,
-    max_frontier_states: int = 4096,
+    valid_tiers_by_group: Sequence[tuple[str, ...]],
+    budget: int,
+    fixed_overhead_bytes: int,
+    max_frontier_states: int,
 ) -> tuple[dict[str, str], int, float]:
-    """Exact unbucketed Pareto-frontier Multiple-Choice Knapsack DP solver."""
-    if not groups:
-        return ({}, fixed_overhead_bytes, 0.0)
-
-    budget = int(target_vram_bytes) - int(fixed_overhead_bytes)
-    min_possible = sum(min(g.bytes_by_tier.values()) for g in groups)
-    if budget < min_possible:
-        choices = {
-            g.group_id: min(g.candidate_tiers, key=lambda t: (g.bytes_by_tier[t], g.kl_by_tier[t]))
-            for g in groups
-        }
-        used = fixed_overhead_bytes + sum(g.bytes_by_tier[choices[g.group_id]] for g in groups)
-        kl = sum(g.kl_by_tier[choices[g.group_id]] for g in groups)
-        return (choices, used, kl)
-
+    """Core exact unbucketed Pareto-frontier MCKP DP over pre-filtered feasible tiers."""
     suffix_min = [0] * (len(groups) + 1)
     for i in range(len(groups) - 1, -1, -1):
-        suffix_min[i] = suffix_min[i + 1] + min(groups[i].bytes_by_tier.values())
+        suffix_min[i] = suffix_min[i + 1] + min(
+            int(groups[i].bytes_by_tier[t]) for t in valid_tiers_by_group[i]
+        )
 
     frontier: list[tuple[int, float, tuple[str, ...]]] = [(0, 0.0, ())]
 
-    for idx, g in enumerate(groups):
+    for idx, (g, valid_tiers) in enumerate(zip(groups, valid_tiers_by_group)):
         rem_min = suffix_min[idx + 1]
         opts = sorted(
-            ((g.bytes_by_tier[t], g.kl_by_tier[t], t) for t in g.candidate_tiers),
+            ((int(g.bytes_by_tier[t]), float(g.kl_by_tier[t]), t) for t in valid_tiers),
             key=lambda x: (x[0], x[1]),
         )
         pareto_opts: list[tuple[int, float, str]] = []
@@ -653,6 +761,12 @@ def solve_pareto_mckp_dp(
                 nb = fb + ob
                 if nb + rem_min <= budget:
                     candidates.append((nb, fkl + okl, fch + (ot,)))
+
+        if not candidates:
+            raise ValueError(
+                f"Infeasible VRAM budget during DP transition at group {g.group_id!r}: "
+                f"available={budget} bytes."
+            )
 
         candidates.sort(key=lambda x: (x[0], x[1]))
         pruned: list[tuple[int, float, tuple[str, ...]]] = []
@@ -671,6 +785,210 @@ def solve_pareto_mckp_dp(
     best_bytes, best_kl, best_tuple = frontier[-1]
     choices = {g.group_id: tier for g, tier in zip(groups, best_tuple)}
     return (choices, fixed_overhead_bytes + best_bytes, float(best_kl))
+
+
+def solve_pareto_mckp_dp(
+    groups: Sequence[TensorGroupSpec],
+    target_vram_bytes: int,
+    fixed_overhead_bytes: int = 0,
+    max_frontier_states: int = 4096,
+    *,
+    max_tensor_kl_cap: float | Mapping[str, float] | None = None,
+    min_bits_floor: float | Mapping[str, float] | None = None,
+    auto_minimax: bool = False,
+    minimax_slack: float = 0.0,
+    strict_budget: bool = False,
+) -> tuple[dict[str, str], int, float]:
+    """Exact unbucketed Pareto-frontier Multiple-Choice Knapsack DP solver.
+
+    Supports opt-in tail-bounded / minimax constraints (`AutoKL-Minimax-DP`):
+      - `max_tensor_kl_cap`: hard per-tensor KL ceiling (scalar or per-group/role mapping).
+      - `min_bits_floor`: hard minimum effective bitwidth floor (scalar or per-group/role mapping).
+      - `auto_minimax`: lexicographic Minimax-then-Additive DP that first minimizes the exact
+        worst-case per-tensor KL feasible within budget (`C*`), then minimizes additive total KL
+        subject to `max_tensor_kl <= C* * (1 + minimax_slack)`.
+      - `strict_budget`: fail closed with `ValueError` when the byte budget is infeasible
+        (automatically enforced whenever any tail constraint is active).
+
+    When `max_tensor_kl_cap is None`, `min_bits_floor is None`, `auto_minimax=False`, and
+    `strict_budget=False`, reduces bit-for-bit identically to original additive `AutoKL-DP`.
+    """
+    target_bytes = _validate_nonneg_int(target_vram_bytes, "target_vram_bytes")
+    fixed_bytes = _validate_nonneg_int(fixed_overhead_bytes, "fixed_overhead_bytes")
+    max_states = _validate_pos_int(max_frontier_states, "max_frontier_states")
+    slack = _validate_finite_float(minimax_slack, "minimax_slack", allow_zero=True)
+    if not isinstance(auto_minimax, bool):
+        raise TypeError(f"auto_minimax must be a bool, got {auto_minimax!r}")
+    if not isinstance(strict_budget, bool):
+        raise TypeError(f"strict_budget must be a bool, got {strict_budget!r}")
+    if max_tensor_kl_cap is not None and not isinstance(max_tensor_kl_cap, Mapping):
+        _validate_finite_float(max_tensor_kl_cap, "max_tensor_kl_cap", allow_zero=True)
+    if min_bits_floor is not None and not isinstance(min_bits_floor, Mapping):
+        _validate_finite_float(min_bits_floor, "min_bits_floor", allow_zero=True)
+
+    _validate_group_specs(groups)
+
+    budget = target_bytes - fixed_bytes
+    tail_constrained = (
+        max_tensor_kl_cap is not None or min_bits_floor is not None or auto_minimax
+    )
+    enforce_strict = strict_budget or tail_constrained
+
+    if not groups:
+        if enforce_strict and budget < 0:
+            raise ValueError(
+                f"Infeasible VRAM budget: target_vram_bytes={target_bytes} < "
+                f"fixed_overhead_bytes={fixed_bytes}."
+            )
+        return ({}, fixed_bytes, 0.0)
+
+    valid_tiers_by_group: list[tuple[str, ...]] = []
+    for g in groups:
+        cap_g = _resolve_group_float_bound(max_tensor_kl_cap, g, "max_tensor_kl_cap")
+        floor_g = _resolve_group_float_bound(min_bits_floor, g, "min_bits_floor")
+        vt: list[str] = []
+        for t in g.candidate_tiers:
+            if cap_g is not None and _group_per_tensor_kl(g, t) > cap_g + 1e-15:
+                continue
+            if floor_g is not None and _tier_effective_bpw_for_group(g, t) < floor_g - 1e-12:
+                continue
+            vt.append(t)
+        if not vt:
+            raise ValueError(
+                f"Infeasible tail/bitwidth constraint for group {g.group_id!r}: "
+                f"no candidate tier satisfies max_tensor_kl_cap={cap_g} and min_bits_floor={floor_g}."
+            )
+        valid_tiers_by_group.append(tuple(vt))
+
+    min_possible = sum(
+        min(int(g.bytes_by_tier[t]) for t in vt) for g, vt in zip(groups, valid_tiers_by_group)
+    )
+    if budget < min_possible:
+        if enforce_strict:
+            raise ValueError(
+                f"Infeasible VRAM budget: available={budget} bytes < "
+                f"minimum_required={min_possible} bytes "
+                f"(target={target_bytes}, fixed_overhead={fixed_bytes})."
+            )
+        choices = {
+            g.group_id: min(
+                vt, key=lambda t: (int(g.bytes_by_tier[t]), float(g.kl_by_tier[t]))
+            )
+            for g, vt in zip(groups, valid_tiers_by_group)
+        }
+        used = fixed_bytes + sum(int(g.bytes_by_tier[choices[g.group_id]]) for g in groups)
+        kl = sum(float(g.kl_by_tier[choices[g.group_id]]) for g in groups)
+        return (choices, used, kl)
+
+    if auto_minimax:
+        # Exact binary search over all distinct per-tensor KL values for minimum feasible ceiling C*
+        all_caps = sorted(
+            {
+                _group_per_tensor_kl(g, t)
+                for g, vt in zip(groups, valid_tiers_by_group)
+                for t in vt
+            }
+        )
+        lo, hi = 0, len(all_caps) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            cand_cap = all_caps[mid]
+            min_bytes = 0
+            feasible = True
+            for g, vt in zip(groups, valid_tiers_by_group):
+                tier_bytes = [
+                    int(g.bytes_by_tier[t])
+                    for t in vt
+                    if _group_per_tensor_kl(g, t) <= cand_cap + 1e-15
+                ]
+                if not tier_bytes:
+                    feasible = False
+                    break
+                min_bytes += min(tier_bytes)
+                if min_bytes > budget:
+                    feasible = False
+                    break
+            if feasible:
+                hi = mid
+            else:
+                lo = mid + 1
+        c_star = all_caps[lo]
+        eff_cap = c_star * (1.0 + slack)
+        valid_tiers_by_group = [
+            tuple(t for t in vt if _group_per_tensor_kl(g, t) <= eff_cap + 1e-15)
+            for g, vt in zip(groups, valid_tiers_by_group)
+        ]
+
+    return _solve_unconstrained_pareto_mckp_dp(
+        groups, valid_tiers_by_group, budget, fixed_bytes, max_states
+    )
+
+
+def solve_minimax_mckp_dp(
+    groups: Sequence[TensorGroupSpec],
+    target_vram_bytes: int,
+    fixed_overhead_bytes: int = 0,
+    max_frontier_states: int = 4096,
+    *,
+    max_tensor_kl_cap: float | Mapping[str, float] | None = None,
+    min_bits_floor: float | Mapping[str, float] | None = None,
+    auto_minimax: bool = True,
+    minimax_slack: float = 0.0,
+) -> MinimaxDPResult:
+    """Solve `AutoKL-Minimax-DP` and return full per-tensor tail KL quantile diagnostics.
+
+    Always enforces strict budget feasibility (`strict_budget=True`) and rejects `NaN`/`Inf`/`bool`.
+    When `max_tensor_kl_cap` is provided without `auto_minimax`, enforces the hard ceiling
+    `max_tensor_kl <= max_tensor_kl_cap` while minimizing total additive KL; when
+    `auto_minimax=True`, computes the exact globally optimal minimax ceiling `C*` feasible under
+    the byte budget (and optional cap/floor) before solving exact additive Pareto MCKP DP.
+    """
+    choices, used_bytes, total_kl = solve_pareto_mckp_dp(
+        groups,
+        target_vram_bytes=target_vram_bytes,
+        fixed_overhead_bytes=fixed_overhead_bytes,
+        max_frontier_states=max_frontier_states,
+        max_tensor_kl_cap=max_tensor_kl_cap,
+        min_bits_floor=min_bits_floor,
+        auto_minimax=auto_minimax,
+        minimax_slack=minimax_slack,
+        strict_budget=True,
+    )
+    if not groups:
+        return MinimaxDPResult(
+            assignments={},
+            used_bytes=used_bytes,
+            total_kl=0.0,
+            max_tensor_kl=0.0,
+            p95_tensor_kl=0.0,
+            p99_tensor_kl=0.0,
+            minimax_cap_used=0.0 if auto_minimax else None,
+        )
+
+    per_tensor_kls: list[float] = []
+    for g in groups:
+        tkl = _group_per_tensor_kl(g, choices[g.group_id])
+        n_tensors = max(1, len(g.tensor_names))
+        per_tensor_kls.extend([tkl] * n_tensors)
+
+    arr = np.asarray(per_tensor_kls, dtype=np.float64)
+    max_tkl = float(np.max(arr))
+    p95_tkl = float(np.percentile(arr, 95))
+    p99_tkl = float(np.percentile(arr, 99))
+    cap_used: float | None = max_tkl if auto_minimax else (
+        float(max_tensor_kl_cap)
+        if (max_tensor_kl_cap is not None and not isinstance(max_tensor_kl_cap, Mapping))
+        else None
+    )
+    return MinimaxDPResult(
+        assignments=choices,
+        used_bytes=used_bytes,
+        total_kl=total_kl,
+        max_tensor_kl=max_tkl,
+        p95_tensor_kl=p95_tkl,
+        p99_tensor_kl=p99_tkl,
+        minimax_cap_used=cap_used,
+    )
 
 
 def verify_first_match_regex_integrity(
@@ -735,8 +1053,16 @@ def plan_gguf_quantization(
     protect_boundaries: bool = True,
     per_layer_ffn_granularity: bool = False,
     token_embd_on_gpu: bool = True,
+    *,
+    max_tensor_kl_cap: float | Mapping[str, float] | None = None,
+    min_bits_floor: float | Mapping[str, float] | None = None,
+    auto_minimax: bool = False,
+    minimax_slack: float = 0.0,
+    split_ffn_down: bool = False,
+    strict_budget: bool = False,
 ) -> AutoKLPlan:
     """High-level entry point: inspect GGUF -> build groups -> solve Pareto MCKP DP -> emit CLI args."""
+    vram_gib = _validate_finite_float(target_vram_gib, "target_vram_gib", allow_zero=False)
     reader = (
         reader_or_path
         if isinstance(reader_or_path, GGUFModelReader)
@@ -755,19 +1081,55 @@ def plan_gguf_quantization(
         empirical_kl_overrides=empirical_kl_overrides,
         protect_boundaries=protect_boundaries,
         per_layer_ffn_granularity=per_layer_ffn_granularity,
+        split_ffn_down=split_ffn_down,
     )
-    target_bytes = round(target_vram_gib * (1024**3))
+    target_bytes = round(vram_gib * (1024**3))
     assignments, used_bytes, total_kl = solve_pareto_mckp_dp(
-        groups, target_bytes, fixed_overhead_bytes=fixed_bytes
+        groups,
+        target_bytes,
+        fixed_overhead_bytes=fixed_bytes,
+        max_tensor_kl_cap=max_tensor_kl_cap,
+        min_bits_floor=min_bits_floor,
+        auto_minimax=auto_minimax,
+        minimax_slack=minimax_slack,
+        strict_budget=strict_budget,
     )
 
     quant_params = sum(g.numel for g in groups)
     eff_bpw = (used_bytes * 8.0 / quant_params) if quant_params > 0 else 0.0
+    max_tkl = (
+        max(_group_per_tensor_kl(g, assignments[g.group_id]) for g in groups)
+        if groups
+        else 0.0
+    )
+    tail_guard_cfg: dict[str, Any] | None = None
+    if (
+        max_tensor_kl_cap is not None
+        or min_bits_floor is not None
+        or auto_minimax
+        or split_ffn_down
+    ):
+        tail_guard_cfg = {
+            "max_tensor_kl_cap": (
+                dict(max_tensor_kl_cap)
+                if isinstance(max_tensor_kl_cap, Mapping)
+                else max_tensor_kl_cap
+            ),
+            "min_bits_floor": (
+                dict(min_bits_floor)
+                if isinstance(min_bits_floor, Mapping)
+                else min_bits_floor
+            ),
+            "auto_minimax": auto_minimax,
+            "minimax_slack": minimax_slack,
+            "split_ffn_down": split_ffn_down,
+        }
+
     warnings: list[str] = []
     if used_bytes > target_bytes:
         warnings.append(
             f"Minimum safe VRAM ({used_bytes / 1024**3:.2f} GiB) exceeds target "
-            f"{target_vram_gib:.2f} GiB; emitted lowest-byte feasible plan."
+            f"{vram_gib:.2f} GiB; emitted lowest-byte feasible plan."
         )
     if summary.tied_embeddings:
         warnings.append(
@@ -794,6 +1156,8 @@ def plan_gguf_quantization(
         group_kl={g.group_id: g.kl_by_tier[assignments[g.group_id]] for g in groups},
         llama_quantize_args=emit_llama_quantize_args(groups, assignments),
         warnings=warnings,
+        max_tensor_kl=max_tkl,
+        tail_guard_config=tail_guard_cfg,
     )
 
 

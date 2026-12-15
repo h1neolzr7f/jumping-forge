@@ -64,11 +64,32 @@ def test_cli_all_subcommands_end_to_end(tmp_path: Path, capsys) -> None:
     assert main(["inspect", str(ref_gguf)]) == 0
     assert json.loads(capsys.readouterr().out)["num_backbone_layers"] == 4
 
-    # 2. plan
+    # 2. plan (default AutoKL-DP + tail-guarded AutoKL-Minimax-DP)
     plan_json = tmp_path / "plan.json"
     assert main(["plan", str(ref_gguf), "--vram-gib", "0.01", "--out-json", str(plan_json)]) == 0
     capsys.readouterr()
     assert plan_json.exists()
+
+    minimax_json = tmp_path / "plan_minimax.json"
+    assert (
+        main(
+            [
+                "plan",
+                str(ref_gguf),
+                "--vram-gib",
+                "0.01",
+                "--split-ffn-down",
+                "--auto-minimax",
+                "--out-json",
+                str(minimax_json),
+            ]
+        )
+        == 0
+    )
+    mm_payload = json.loads(capsys.readouterr().out)
+    assert minimax_json.exists()
+    assert mm_payload["tail_guard_config"]["auto_minimax"] is True
+    assert mm_payload["tail_guard_config"]["split_ffn_down"] is True
 
     # 3. calib
     calib_txt = tmp_path / "calib.txt"

@@ -70,7 +70,7 @@ Evaluated on the **exact same GGUF checkpoints** above on 60 disjoint non-Wikipe
 
 ## Real-GPU Sparse MoE Iso-Byte Benchmarks (`Qwen3-30B-A3B`, 128 Experts)
 
-On sparse Mixture-of-Experts architectures where 128 routed experts dominate file size while attention, embeddings, and boundary layers dominate KL sensitivity, **`AutoKL-DP` (prior-only, zero empirical tuning)** achieves dramatic iso-byte gains on real upstream `llama.cpp` (`unsloth/Qwen3-30B-A3B-GGUF` `Q8_0` source + `imatrix_unsloth.dat`, `--allow-requantize`, `32 chunks × 512 tokens`, healthy reference `Q8_0` PPL `7.664` on WikiText-2 and `8.026` on disjoint FineWeb-Edu `#400+`):
+On sparse Mixture-of-Experts architectures where 128 routed experts dominate file size while attention, embeddings, and boundary layers dominate mean KL sensitivity, **`AutoKL-DP` (prior-only, mean-KL objective)** lowers `Mean KLD`, `P99 KLD`, `P99.9 KLD`, `PPL`, and raises `Same Top-1` on real upstream `llama.cpp` (`unsloth/Qwen3-30B-A3B-GGUF` `Q8_0` source + `imatrix_unsloth.dat`, `--allow-requantize`, `32 chunks × 512 tokens`, reference `Q8_0` PPL `7.664` on WikiText-2 and `8.026` on disjoint FineWeb-Edu `#400+`), **at the cost of an explicit `Max KLD` tail regression on both corpora** (`+22.35%` on WikiText-2, `+24.98%` on FineWeb-Edu; `research-harness claim-check --claim no-regression` returns `exit=2`):
 
 - **Bit-exact 3D MoE codec verified**: `pack(unpack(raw)) == raw` passed on **24 sampled** 3D MoE tensors (`12 Q2_K + 12 Q3_K` out of `144` total: `96 Q2_K + 48 Q3_K`).
 - **AutoKL-DP plan** (`11.25 GB`, **`-0.04%` smaller** than Uniform `Q2_K`): `output_head=Q6_K`, `token_embd=Q6_K`, `attn_out=Q5_K`, `attn_qkv=Q4_K`, `moe_routed_boundary=IQ3_S`, `moe_routed_middle=Q2_K` (zero regex conflicts). *Note: all Qwen3-30B-A3B variants share the public third-party `imatrix_unsloth.dat` (disjointness vs WikiText-2 cannot be certified for third-party imatrix; FineWeb-Edu `#400+` provides an identical held-out evaluation).*
@@ -79,16 +79,16 @@ On sparse Mixture-of-Experts architectures where 128 routed experts dominate fil
 
 ![Qwen3-30B-A3B MoE FineWeb-Edu Iso-Byte Arena](assets/qwen3_30b_moe_fineweb_arena.svg)
 
-| Benchmark | Variant | Size (GB) | Δ Size | Mean KLD ± SE ↓ | Δ KLD | P99 KLD ↓ | P99.9 KLD ↓ | Same Top-1 ↑ | PPL ↓ |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **WikiText-2 test** | Baseline Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.1959 ± 0.0052` | +0.00% | 2.2190 | 5.7608 | 83.09% | 8.574 |
-| (`Q8_0` PPL `7.664`) | Baseline Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2235 ± 0.0057` | +14.09% | 2.3055 | 5.9006 | 81.64% | 8.605 |
-| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1363 ± 0.0042`** | **`-30.42%`** (`z=8.93σ`) | **1.5148** (`-31.74%`) | **5.2175** | **86.41%** (`+3.32pp`) | **8.152** |
-| **FineWeb-Edu `#400+`** | Baseline Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.2374 ± 0.0080` | +0.00% | 3.9453 | 8.4829 | 82.89% | 10.075 |
-| (`Q8_0` PPL `8.026`) | Baseline Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2642 ± 0.0082` | +11.28% | 4.3150 | **6.9512** | 81.65% | 10.106 |
-| | **Jumping-Forge `AutoKL-DP` (MoE)** | **11.25** | **-0.04%** | **`0.1785 ± 0.0069`** | **`-24.82%`** (`z=5.58σ`) | **3.0904** (`-21.67%`) | 7.8688 | **85.31%** (`+2.41pp`) | **9.257** |
+| Benchmark | Variant | Size (GB) | Δ Size | Mean KLD ± SE ↓ | Δ KLD | P99 KLD ↓ | P99.9 KLD ↓ | Max KLD ↓ | Same Top-1 ↑ | PPL ↓ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **WikiText-2 test** | Baseline Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.1959 ± 0.0052` | +0.00% | 2.2190 | 5.7608 | **7.5873** | 83.09% | 8.574 |
+| (`Q8_0` PPL `7.664`) | Baseline Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2235 ± 0.0057` | +14.09% | 2.3055 | 5.9006 | 8.6729 (`+14.31%`) | 81.64% | 8.605 |
+| | Jumping-Forge `AutoKL-DP` (MoE, mean-only) | **11.25** | **-0.04%** | **`0.1363 ± 0.0042`** | **`-30.42%`** (`z=8.93σ`) | **1.5148** (`-31.74%`) | **5.2175** | 9.2834 (**`+22.35%` regression**) | **86.41%** (`+3.32pp`) | **8.152** |
+| **FineWeb-Edu `#400+`** | Baseline Uniform `Q2_K` (`imatrix`) | 11.26 | +0.00% | `0.2374 ± 0.0080` | +0.00% | 3.9453 | 8.4829 | 10.3957 | 82.89% | 10.075 |
+| (`Q8_0` PPL `8.026`) | Baseline Uniform `IQ2_M` (`imatrix`) | 10.17 | -9.67% | `0.2642 ± 0.0082` | +11.28% | 4.3150 | **6.9512** | **10.3808** (`-0.14%`) | 81.65% | 10.106 |
+| | Jumping-Forge `AutoKL-DP` (MoE, mean-only) | **11.25** | **-0.04%** | **`0.1785 ± 0.0069`** | **`-24.82%`** (`z=5.58σ`) | **3.0904** (`-21.67%`) | 7.8688 | 12.9925 (**`+24.98%` regression**) | **85.31%** (`+2.41pp`) | **9.257** |
 
-*Full verified JSON: [benchmarks/qwen3_30b_moe_isobyte.json](benchmarks/qwen3_30b_moe_isobyte.json). Reproducible via [`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py). Note: isolated `Max KLD` ticked up slightly (`7.59 → 9.28` on WikiText-2, `10.40 → 12.99` on FineWeb-Edu) while Mean/P99/P99.9 KLD, Same-Top-1, and PPL all improved substantially (`46.4%` of the `Q2_K → Q8_0` WikiText-2 PPL gap closed at `-0.04%` smaller file size).*
+*Full verified JSON: [benchmarks/qwen3_30b_moe_isobyte.json](benchmarks/qwen3_30b_moe_isobyte.json). Reproducible via [`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py). **Explicit tail caveat & mitigation**: pure additive `AutoKL-DP` downgraded all 38 middle-layer `ffn_down_exps.weight` tensors (`blk.{5..42}`) from `Q3_K` (`3.4375 bpw`) to `Q2_K` (`2.625 bpw`), causing `Max KLD` to regress on both corpora (`7.5873 → 9.2834`, `+22.35%` on WikiText-2; `10.3957 → 12.9925`, `+24.98%` on FineWeb-Edu; `research-harness claim-check --claim no-regression` exits `2`). `AutoKL-Minimax-DP` (`--split-ffn-down --auto-minimax` / `solve_minimax_mckp_dp`) eliminates this per-tensor tail blowup in local surrogate replay ([benchmarks/autokl_minimax_dp_surrogate_audit.json](benchmarks/autokl_minimax_dp_surrogate_audit.json), `verification_scope = "local_comparison"`, `source_type = "surrogate_replay"`, `claim-check` exits `0`); live 30B GPU token-level `Max KLD` re-evaluation on fresh unseen documents remains pending on Colab/A100.*
 
 ### Cross-Architecture Systems Case Study: `ne0 % 256` Block-Alignment Modeling (`Gemma-4-26B-A4B`)
 

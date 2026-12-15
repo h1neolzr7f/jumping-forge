@@ -13,11 +13,13 @@ __version__ = "1.1.0"
 
 from .autokl_dp import (
     AutoKLPlan,
+    MinimaxDPResult,
     TensorGroupSpec,
     build_disjoint_calibration_corpus,
     classify_gguf_tensor,
     emit_llama_quantize_args,
     inspect_gguf_topology,
+    solve_minimax_mckp_dp,
     solve_pareto_mckp_dp,
 )
 from .gguf_io import GGMLType, GGUFModelReader, GGUFTensorInfo, replace_gguf_tensors_inplace
@@ -58,6 +60,7 @@ __all__ = [
     "GGUFTensorInfo",
     "IsoByteViolationError",
     "MTPDriftAudit",
+    "MinimaxDPResult",
     "ModelEvalMetrics",
     "Q2KRefinementResult",
     "Q3KRefinementResult",
@@ -82,6 +85,7 @@ __all__ = [
     "render_arena_markdown",
     "render_arena_svg",
     "replace_gguf_tensors_inplace",
+    "solve_minimax_mckp_dp",
     "solve_pareto_mckp_dp",
     "truncated_lp_two_draft_marginal",
     "vsd_em_loss_numpy",

@@ -9,11 +9,13 @@ import numpy as np
 import pytest
 
 from jumping_forge.autokl_dp import (
+    MinimaxDPResult,
     TensorGroupSpec,
     build_disjoint_calibration_corpus,
     build_groups_from_topology,
     inspect_gguf_topology,
     plan_gguf_quantization,
+    solve_minimax_mckp_dp,
     solve_pareto_mckp_dp,
 )
 from jumping_forge.gguf_io import GGMLType, write_minimal_gguf
@@ -234,3 +236,232 @@ def test_ne0_non_256_alignment_fallback_budgeting(tmp_path: Path) -> None:
     expected_down_iq4nl = (4 * 256 * 704 // 32) * 18
     expected_gu_iq3xxs = (4 * 512 * 256 // 256) * 98
     assert moe_g.bytes_by_tier["IQ3_XXS"] == expected_down_iq4nl + expected_gu_iq3xxs
+
+
+def _make_tail_starvation_groups() -> list[TensorGroupSpec]:
+    """Synthetic MoE-like workload where pure additive DP starves a large outlier group.
+
+    Baseline uniform tier `Q3_K` uses `4 * 100 + 800 = 1200` bytes with `max_tensor_kl = 0.20`.
+    Pure additive DP downgrades `moe_down` (`Q3_K -> Q2_K`, saving 250B, spiking KL `0.20 -> 0.55`)
+    to upgrade small dense groups (`Q3_K -> Q6_K`, saving more sum-KL per byte), inflating max KL
+    by +175%! `AutoKL-Minimax-DP` must strictly prevent this worst-case blowup at <= 1200 bytes.
+    """
+    tiers = ("Q2_K", "Q3_K", "Q4_K", "Q6_K")
+    dense_groups = [
+        TensorGroupSpec(
+            group_id=f"dense_{i}",
+            role="attn_qkv",
+            regex_pattern=f"dense_{i}",
+            tensor_names=(f"dense_{i}",),
+            numel=256,
+            vram_resident=True,
+            candidate_tiers=tiers,
+            kl_by_tier={"Q2_K": 0.35, "Q3_K": 0.20, "Q4_K": 0.08, "Q6_K": 0.01},
+            bytes_by_tier={"Q2_K": 70, "Q3_K": 100, "Q4_K": 140, "Q6_K": 200},
+        )
+        for i in range(4)
+    ]
+    heavy_down = TensorGroupSpec(
+        group_id="moe_down",
+        role="moe_routed_middle",
+        regex_pattern="moe_down",
+        tensor_names=("moe_down",),
+        numel=2048,
+        vram_resident=True,
+        candidate_tiers=tiers,
+        kl_by_tier={"Q2_K": 0.55, "Q3_K": 0.20, "Q4_K": 0.14, "Q6_K": 0.09},
+        bytes_by_tier={"Q2_K": 550, "Q3_K": 800, "Q4_K": 1050, "Q6_K": 1500},
+    )
+    return [*dense_groups, heavy_down]
+
+
+def test_minimax_dp_eliminates_tail_blowup_and_matches_constrained_bruteforce() -> None:
+    groups = _make_tail_starvation_groups()
+    tiers = ("Q2_K", "Q3_K", "Q4_K", "Q6_K")
+    # Uniform Q3_K baseline: bytes = 4*100 + 800 = 1200, max_tensor_kl = 0.20, sum_kl = 1.00
+    budget = 1200
+    baseline_max_kl = 0.20
+
+    # 1. Confirm pure additive AutoKL-DP reproduces the tail blowup (downgrading moe_down to Q2_K)
+    add_choices, add_bytes, _add_kl = solve_pareto_mckp_dp(groups, target_vram_bytes=budget)
+    assert add_bytes <= budget
+    add_max_kl = max(g.kl_by_tier[add_choices[g.group_id]] for g in groups)
+    assert add_choices["moe_down"] == "Q2_K"
+    assert add_max_kl == pytest.approx(0.55)
+    assert add_max_kl > baseline_max_kl
+
+    # 2. Explicit max_tensor_kl_cap=baseline_max_kl prevents worst-case blowup AND matches exact brute-force
+    cap_choices, cap_bytes, cap_kl = solve_pareto_mckp_dp(
+        groups, target_vram_bytes=budget, max_tensor_kl_cap=baseline_max_kl
+    )
+    assert cap_bytes <= budget
+    cap_max_kl = max(g.kl_by_tier[cap_choices[g.group_id]] for g in groups)
+    assert cap_max_kl <= baseline_max_kl + 1e-12
+    assert cap_choices["moe_down"] == "Q3_K"
+
+    # Brute-force check over all feasible constrained assignments
+    bf_feasible = [
+        (
+            sum(groups[i].kl_by_tier[c[i]] for i in range(len(groups))),
+            sum(groups[i].bytes_by_tier[c[i]] for i in range(len(groups))),
+        )
+        for c in itertools.product(tiers, repeat=len(groups))
+        if sum(groups[i].bytes_by_tier[c[i]] for i in range(len(groups))) <= budget
+        and max(groups[i].kl_by_tier[c[i]] for i in range(len(groups))) <= baseline_max_kl + 1e-15
+    ]
+    assert cap_kl == pytest.approx(min(x[0] for x in bf_feasible), abs=1e-12)
+
+    # 3. Parameter-free auto_minimax achieves exact global minimax optimum C* <= baseline_max_kl
+    mm_res = solve_minimax_mckp_dp(groups, target_vram_bytes=budget, auto_minimax=True)
+    assert isinstance(mm_res, MinimaxDPResult)
+    assert mm_res.used_bytes <= budget
+    assert mm_res.max_tensor_kl <= baseline_max_kl + 1e-12
+    bf_minimax_c = min(
+        max(groups[i].kl_by_tier[c[i]] for i in range(len(groups)))
+        for c in itertools.product(tiers, repeat=len(groups))
+        if sum(groups[i].bytes_by_tier[c[i]] for i in range(len(groups))) <= budget
+    )
+    assert mm_res.max_tensor_kl == pytest.approx(bf_minimax_c, abs=1e-12)
+    assert mm_res.max_tensor_kl >= mm_res.p99_tensor_kl >= mm_res.p95_tensor_kl
+
+
+def test_minimax_dp_exact_reduction_when_cap_is_none() -> None:
+    groups = _make_tail_starvation_groups()
+    for budget in (950, 1200, 1500, 2000):
+        base_out = solve_pareto_mckp_dp(groups, target_vram_bytes=budget)
+        explicit_none = solve_pareto_mckp_dp(
+            groups,
+            target_vram_bytes=budget,
+            max_tensor_kl_cap=None,
+            min_bits_floor=None,
+            auto_minimax=False,
+        )
+        assert explicit_none == base_out
+
+
+def test_minimax_dp_min_bits_floor_and_split_ffn_down_end_to_end(tmp_path: Path) -> None:
+    gguf_path = _build_synthetic_hybrid_moe_gguf(tmp_path / "moe_minimax.gguf", n_layers=12)
+    # Default plan (split_ffn_down=False) matches legacy grouping
+    plan_default = plan_gguf_quantization(gguf_path, target_vram_gib=0.002)
+    assert "moe_routed_middle" in plan_default.assignments
+    assert "moe_routed_middle_down" not in plan_default.assignments
+
+    # Tail-guarded plan with split_ffn_down + per-group min_bits_floor + auto_minimax
+    plan_guarded = plan_gguf_quantization(
+        gguf_path,
+        target_vram_gib=0.002,
+        split_ffn_down=True,
+        min_bits_floor={"moe_routed_middle_down": 3.4375},
+        auto_minimax=True,
+    )
+    assert plan_guarded.planned_vram_bytes <= plan_guarded.target_vram_bytes
+    assert "moe_routed_middle_down" in plan_guarded.assignments
+    assert plan_guarded.assignments["moe_routed_middle_down"] in ("IQ3_S", "Q3_K", "IQ4_XS", "Q4_K", "Q5_K", "Q6_K", "Q8_0")
+    assert plan_guarded.max_tensor_kl is not None
+    assert plan_guarded.tail_guard_config is not None
+    assert plan_guarded.tail_guard_config["auto_minimax"] is True
+
+
+def test_minimax_dp_strict_rejection_of_nan_inf_bool_and_infeasible_budgets() -> None:
+    groups = _make_tail_starvation_groups()
+
+    # Reject bools for integer/float arguments
+    with pytest.raises((TypeError, ValueError), match="target_vram_bytes"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=True)  # type: ignore[arg-type]
+    with pytest.raises((TypeError, ValueError), match="fixed_overhead_bytes"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=1200, fixed_overhead_bytes=False)  # type: ignore[arg-type]
+    with pytest.raises((TypeError, ValueError), match="max_tensor_kl_cap"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=1200, max_tensor_kl_cap=True)  # type: ignore[arg-type]
+    with pytest.raises((TypeError, ValueError), match="min_bits_floor"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=1200, min_bits_floor=True)  # type: ignore[arg-type]
+
+    # Reject NaN / Inf / negative caps and floors
+    for bad_val in (float("nan"), float("inf"), float("-inf"), -0.1):
+        with pytest.raises(ValueError):
+            solve_pareto_mckp_dp(groups, target_vram_bytes=1200, max_tensor_kl_cap=bad_val)
+        with pytest.raises(ValueError):
+            solve_pareto_mckp_dp(groups, target_vram_bytes=1200, min_bits_floor=bad_val)
+        with pytest.raises(ValueError):
+            solve_pareto_mckp_dp(groups, target_vram_bytes=1200, auto_minimax=True, minimax_slack=bad_val)
+
+    # Reject NaN / Inf / bool inside TensorGroupSpec kl_by_tier / bytes_by_tier
+    bad_kl_group = TensorGroupSpec(
+        group_id="bad_kl",
+        role="attn_qkv",
+        regex_pattern="bad_kl",
+        tensor_names=("bad_kl",),
+        numel=256,
+        vram_resident=True,
+        candidate_tiers=("Q2_K",),
+        kl_by_tier={"Q2_K": float("nan")},
+        bytes_by_tier={"Q2_K": 100},
+    )
+    with pytest.raises(ValueError, match="finite"):
+        solve_pareto_mckp_dp([bad_kl_group], target_vram_bytes=1000)
+
+    bad_bool_bytes = TensorGroupSpec(
+        group_id="bad_bytes",
+        role="attn_qkv",
+        regex_pattern="bad_bytes",
+        tensor_names=("bad_bytes",),
+        numel=256,
+        vram_resident=True,
+        candidate_tiers=("Q2_K",),
+        kl_by_tier={"Q2_K": 0.1},
+        bytes_by_tier={"Q2_K": True},  # type: ignore[dict-item]
+    )
+    with pytest.raises((TypeError, ValueError), match="non-negative integer"):
+        solve_pareto_mckp_dp([bad_bool_bytes], target_vram_bytes=1000)
+
+    # Reject infeasible budgets (raw budget too small, or tail cap pushes min bytes above budget)
+    with pytest.raises(ValueError, match="Infeasible VRAM budget"):
+        solve_minimax_mckp_dp(groups, target_vram_bytes=500)
+    with pytest.raises(ValueError, match="Infeasible VRAM budget"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=1000, max_tensor_kl_cap=0.14)
+    with pytest.raises(ValueError, match="Infeasible tail/bitwidth constraint"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=5000, max_tensor_kl_cap=0.001)
+    with pytest.raises(ValueError, match="Infeasible VRAM budget"):
+        solve_pareto_mckp_dp(groups, target_vram_bytes=500, strict_budget=True)
+
+
+def test_minimax_dp_randomized_property_iso_byte_and_tail_guarantee() -> None:
+    """Property test over 40 random multi-group instances: budget + hard minimax ceiling ALWAYS hold."""
+    rng = np.random.default_rng(2026)
+    tiers = ("IQ2_S", "Q2_K", "Q3_K", "Q4_K", "Q6_K")
+    for trial in range(40):
+        n_groups = int(rng.integers(3, 8))
+        groups: list[TensorGroupSpec] = []
+        base_bytes = 0
+        base_max_kl = 0.0
+        for g_idx in range(n_groups):
+            numel = int(rng.integers(1, 12)) * 256
+            sens = float(rng.uniform(0.5, 10.0))
+            b_map = {t: int(numel * (i + 2) // 4) for i, t in enumerate(tiers)}
+            k_map = {t: float(sens * (0.55 ** i)) for i, t in enumerate(tiers)}
+            base_bytes += b_map["Q3_K"]
+            base_max_kl = max(base_max_kl, k_map["Q3_K"])
+            groups.append(
+                TensorGroupSpec(
+                    group_id=f"g{trial}_{g_idx}",
+                    role="moe_routed_middle",
+                    regex_pattern=f"g{trial}_{g_idx}",
+                    tensor_names=(f"g{trial}_{g_idx}",),
+                    numel=numel,
+                    vram_resident=True,
+                    candidate_tiers=tiers,
+                    kl_by_tier=k_map,
+                    bytes_by_tier=b_map,
+                )
+            )
+        # Budget equal to uniform Q3_K baseline -> baseline is guaranteed feasible
+        res = solve_minimax_mckp_dp(groups, target_vram_bytes=base_bytes, auto_minimax=True)
+        assert res.used_bytes <= base_bytes
+        assert res.max_tensor_kl <= base_max_kl + 1e-12
+        # Capped additive DP with cap=baseline_max_kl also never exceeds baseline max OR baseline sum KL
+        c_ch, c_bytes, c_kl = solve_pareto_mckp_dp(
+            groups, target_vram_bytes=base_bytes, max_tensor_kl_cap=base_max_kl
+        )
+        base_sum_kl = sum(g.kl_by_tier["Q3_K"] for g in groups)
+        assert c_bytes <= base_bytes
+        assert max(g.kl_by_tier[c_ch[g.group_id]] for g in groups) <= base_max_kl + 1e-12
+        assert c_kl <= base_sum_kl + 1e-12

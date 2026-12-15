@@ -63,6 +63,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         protect_boundaries=not args.no_boundary_guard,
         per_layer_ffn_granularity=args.per_layer,
         token_embd_on_gpu=not args.token_embd_cpu,
+        max_tensor_kl_cap=args.max_tensor_kl_cap,
+        min_bits_floor=args.min_bits_floor,
+        auto_minimax=args.auto_minimax,
+        minimax_slack=args.minimax_slack,
+        split_ffn_down=args.split_ffn_down,
     )
     out = plan.to_dict()
     if args.out_json:
@@ -194,6 +199,11 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         protect_boundaries=not args.no_boundary_guard,
         per_layer_ffn_granularity=args.per_layer,
         token_embd_on_gpu=not args.token_embd_cpu,
+        max_tensor_kl_cap=args.max_tensor_kl_cap,
+        min_bits_floor=args.min_bits_floor,
+        auto_minimax=args.auto_minimax,
+        minimax_slack=args.minimax_slack,
+        split_ffn_down=args.split_ffn_down,
     )
     plan_path = out_dir / "autokl_plan.json"
     plan_path.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
@@ -310,6 +320,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--per-layer", action="store_true", help="Solve per-layer FFN granularity")
     p_plan.add_argument("--no-boundary-guard", action="store_true", help="Disable early/late floor guard")
     p_plan.add_argument("--token-embd-cpu", action="store_true", help="Assume token_embd stays in CPU RAM")
+    p_plan.add_argument("--max-tensor-kl-cap", type=float, default=None, help="Hard per-tensor tail KL ceiling (AutoKL-Minimax-DP)")
+    p_plan.add_argument("--min-bits-floor", type=float, default=None, help="Hard minimum effective bitwidth floor")
+    p_plan.add_argument("--auto-minimax", action="store_true", help="Solve exact lexicographic Minimax-then-Additive DP")
+    p_plan.add_argument("--minimax-slack", type=float, default=0.0, help="Optional relative slack above optimal minimax cap C*")
+    p_plan.add_argument("--split-ffn-down", action="store_true", help="Separate SwiGLU ffn_down(_exps) into dedicated DP groups")
     p_plan.add_argument("--out-json", help="Optional output path for JSON plan")
     p_plan.set_defaults(func=_cmd_plan)
 
@@ -349,6 +364,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--per-layer", action="store_true")
     p_cmp.add_argument("--no-boundary-guard", action="store_true")
     p_cmp.add_argument("--token-embd-cpu", action="store_true")
+    p_cmp.add_argument("--max-tensor-kl-cap", type=float, default=None)
+    p_cmp.add_argument("--min-bits-floor", type=float, default=None)
+    p_cmp.add_argument("--auto-minimax", action="store_true")
+    p_cmp.add_argument("--minimax-slack", type=float, default=0.0)
+    p_cmp.add_argument("--split-ffn-down", action="store_true")
     p_cmp.set_defaults(func=_cmd_compile)
 
     p_ar = sub.add_parser("arena", help="Run upper-bounded Iso-Byte Arena comparison & chart render")

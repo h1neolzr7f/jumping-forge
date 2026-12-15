@@ -48,7 +48,7 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | 基线 Uniform `Q2_K` (`imatrix`) | 4.01 | +0.00% | ✅ PASS | `0.2002 ± 0.0043` | +0.00% | 1.8285 | 14.410 | 80.85% | 8.313 |
 | **Jumping-Forge `KQuant-Refine` (0B)** | **4.01** | **+0.00%** | ✅ PASS | **`0.1869 ± 0.0044`** | **`-6.64%`** | **1.6785** (`-8.21%`) | 13.951 | **81.39%** (`+0.54pp`) | **8.204** |
-| Jumping-Forge `AutoKL-DP`（纯先验） | 4.00 | -0.23% | ✅ PASS | `0.2065 ± 0.0044` | +3.16% | 1.7010 (`-6.97%`) | **12.420** | 80.71% | 8.236 |
+| Jumping-Forge `AutoKL-DP`（纯先验） | 4.00 | -0.23% | ✅ PASS | `0.2065 ± 0.0044` | `+3.16%` (`z=+1.04`, n.s.) | 1.7010 (`-6.97%`) | **12.420** | 80.71% | 8.236 |
 
 *参考 `Q8_0` PPL：`7.180 ± 0.208`。`KQuant-Refine` 相对基线的保守非配对 z 检验：`z = 2.17σ`（`p < 0.03`）。原始审计 JSON：[benchmarks/qwen35_9b_strict_ood.json](benchmarks/qwen35_9b_strict_ood.json)。*
 
@@ -62,7 +62,7 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | 基线 Uniform `Q2_K` (`imatrix`) | 4.01 | +0.00% | ✅ PASS | `0.2570 ± 0.0067` | +0.00% | 3.2760 | **9.089** | 78.74% | 10.666 |
 | **Jumping-Forge `KQuant-Refine` (0B)** | **4.01** | **+0.00%** | ✅ PASS | **`0.2322 ± 0.0062`** | **`-9.65%`** | **3.0424** (`-7.13%`) | 9.852 | **79.78%** (`+1.04pp`) | **10.293** |
-| Jumping-Forge `AutoKL-DP`（纯先验） | 4.00 | -0.23% | ✅ PASS | `0.2552 ± 0.0066` | **`-0.69%`** | 3.1099 (`-5.07%`) | 10.303 | **79.35%** (`+0.61pp`) | 10.625 |
+| Jumping-Forge `AutoKL-DP`（纯先验） | 4.00 | -0.23% | ✅ PASS | `0.2552 ± 0.0066` | `-0.69%` (`z=-0.19`, n.s.) | 3.1099 (`-5.07%`) | 10.303 | **79.35%** (`+0.61pp`) | 10.625 |
 
 *参考 `Q8_0` PPL：`8.171 ± 0.225`。`KQuant-Refine` 相对基线的保守非配对 z 检验：`z = 2.73σ`（`p < 0.007`）。原始审计 JSON：[benchmarks/qwen35_9b_fineweb_heldout.json](benchmarks/qwen35_9b_fineweb_heldout.json)。*
 
@@ -116,7 +116,7 @@ flowchart LR
 > **诚实边界与使用须知**
 > 1. **极端孤立尾部分位**：Mean KLD、P99 KLD、Same-Top-1 与 PPL 在两套基准上均以 0 字节增量一致改善，但极端孤立点略有微升（WikiText-2 `99.9% KLD` `3.67 → 4.86`；FineWeb-Edu `Max KLD` `9.09 → 9.85`）。
 > 2. **专注标量 K-Quant（不含矢量 IQ 码本）**：`KQuant-Refine` 原生面向 `llama.cpp` 位精确标量 `block_q2_K`（`84B/256w`）与 `block_q3_K`（`110B/256w`）；矢量码本 `IQ1_*` / `IQ2_*` / `IQ3_*` 不在 `KQuant-Refine` 范围内，而由 `AutoKL-DP` 调度上游 `llama-quantize --imatrix` 生成。
-> 3. **`AutoKL-DP` Dense vs 稀疏 MoE**：在 Dense 9B 纯先验模式下，`AutoKL-DP` 在 FineWeb-Edu 上以 `-0.23%` 更小体积四项全胜基线（`-0.69%` KLD / `-5.07%` P99 / `+0.61pp` Top-1 / PPL `10.625`），而在 WikiText-2 上因保护 248K `token_embd`（`+227 MiB`）与 `blk.32` MTP（`+16 MiB`）换取了更低 PPL/P99/Max KLD（Mean KLD `+3.16%`）。在 30.5B 稀疏 MoE（`Qwen3-30B-A3B`）上，同一套零样本先验规划器在 `-0.04%` 更小体积下直接拿下 **`-30.42%` WikiText-2 KLD / `-24.82%` FineWeb-Edu KLD**。
+> 3. **`AutoKL-DP` Dense vs 稀疏 MoE（统计显著性边界）**：在 Dense `Qwen3.5-9B` 纯先验模式下，`AutoKL-DP` 在 FineWeb-Edu 上的 Mean KLD 变化（`-0.69%`，`-0.001782 ± 0.009398`）属于 **`INCONCLUSIVE`（`z = -0.19`，95% CI 跨越 0）**，而在 WikiText-2 上为 `+3.16%` 退化（`+0.006325 ± 0.006110`，`z = +1.04`，95% CI 跨越 0；因保护 248K `token_embd` `+227 MiB` 与 `blk.32` MTP `+16 MiB` 换取了更低 PPL/P99/Max KLD）。与之形成鲜明对比的是真正具备统计显著性的两类胜出：**Dense 9B 上的 `KQuant-Refine`**（WikiText-2 `z = -2.17` / FineWeb-Edu `z = -2.73`，`0B` 增量）以及 **稀疏 MoE `Qwen3-30B-A3B` 上的 `AutoKL-DP`**（WikiText-2 `-30.42%`, `z = -8.93` / FineWeb-Edu `-24.82%`, `z = -5.58`，体积还小 `-0.04%`）。
 > 4. **零旋转铁律**：严禁在 `llama-quantize --imatrix` 前施加全局 Hadamard 旋转——标准 `llama.cpp` K-Quant 依赖轴对齐的 `imatrix` 统计特性。
 
 ---
@@ -144,7 +144,9 @@ jumping-forge audit-mtp --logits-npz mtp_probe.npz
 jumping-forge arena metrics.json --strict --out-svg arena.svg --out-md arena.md
 ```
 
-完整复现脚本见 [`scripts/run_cloud_9b_gate.py`](scripts/run_cloud_9b_gate.py)。
+完整复现脚本见 [`scripts/run_cloud_9b_gate.py`](scripts/run_cloud_9b_gate.py) 与 [`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py)。
+
+**可复现性与统计方法说明**：[`benchmarks/`](benchmarks/README.md) 中提交的 JSON 仅保存 `llama-perplexity --kl-divergence` 输出的 32-chunk 聚合 `mean_kld` / `se_kld`（不含逐 chunk 原始数组），因此文中 z 检验均为保守的非配对 Wald 检验；若需运行配对逐 chunk bootstrap，需在评测脚本中开启逐 chunk 落盘（如扩展 `--dump-per-chunk` 参数）后重跑评测。
 
 ---
 

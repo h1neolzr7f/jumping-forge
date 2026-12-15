@@ -18,3 +18,4 @@ paper/*.out
 paper/main_anonymous.*
 openreview_submission/
 reports/zenodo_draft.json
+reports/zenodo_release.json

@@ -48,7 +48,7 @@ All numbers below were measured end-to-end on real upstream `llama.cpp` (`llama-
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Baseline Uniform `Q2_K` (`imatrix`) | 4.01 | +0.00% | ✅ PASS | `0.2002 ± 0.0043` | +0.00% | 1.8285 | 14.410 | 80.85% | 8.313 |
 | **Jumping-Forge `KQuant-Refine` (0B)** | **4.01** | **+0.00%** | ✅ PASS | **`0.1869 ± 0.0044`** | **`-6.64%`** | **1.6785** (`-8.21%`) | 13.951 | **81.39%** (`+0.54pp`) | **8.204** |
-| Jumping-Forge `AutoKL-DP` (Prior-Only) | 4.00 | -0.23% | ✅ PASS | `0.2065 ± 0.0044` | +3.16% | 1.7010 (`-6.97%`) | **12.420** | 80.71% | 8.236 |
+| Jumping-Forge `AutoKL-DP` (Prior-Only) | 4.00 | -0.23% | ✅ PASS | `0.2065 ± 0.0044` | `+3.16%` (`z=+1.04`, n.s.) | 1.7010 (`-6.97%`) | **12.420** | 80.71% | 8.236 |
 
 *Reference `Q8_0` PPL: `7.180 ± 0.208`. Conservative unpaired z-score for `KQuant-Refine` vs Baseline on strict OOD WikiText-2: `z = 2.17σ` (`p < 0.03`). Full verified JSON: [benchmarks/qwen35_9b_strict_ood.json](benchmarks/qwen35_9b_strict_ood.json).*
 
@@ -62,7 +62,7 @@ Evaluated on the **exact same GGUF checkpoints** above on 60 disjoint non-Wikipe
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Baseline Uniform `Q2_K` (`imatrix`) | 4.01 | +0.00% | ✅ PASS | `0.2570 ± 0.0067` | +0.00% | 3.2760 | **9.089** | 78.74% | 10.666 |
 | **Jumping-Forge `KQuant-Refine` (0B)** | **4.01** | **+0.00%** | ✅ PASS | **`0.2322 ± 0.0062`** | **`-9.65%`** | **3.0424** (`-7.13%`) | 9.852 | **79.78%** (`+1.04pp`) | **10.293** |
-| Jumping-Forge `AutoKL-DP` (Prior-Only) | 4.00 | -0.23% | ✅ PASS | `0.2552 ± 0.0066` | **`-0.69%`** | 3.1099 (`-5.07%`) | 10.303 | **79.35%** (`+0.61pp`) | 10.625 |
+| Jumping-Forge `AutoKL-DP` (Prior-Only) | 4.00 | -0.23% | ✅ PASS | `0.2552 ± 0.0066` | `-0.69%` (`z=-0.19`, n.s.) | 3.1099 (`-5.07%`) | 10.303 | **79.35%** (`+0.61pp`) | 10.625 |
 
 *Reference `Q8_0` PPL: `8.171 ± 0.225`. Conservative unpaired z-score for `KQuant-Refine` vs Baseline on disjoint FineWeb-Edu: `z = 2.73σ` (`p < 0.007`). Full verified JSON: [benchmarks/qwen35_9b_fineweb_heldout.json](benchmarks/qwen35_9b_fineweb_heldout.json).*
 
@@ -116,7 +116,7 @@ Replacing additive damping with **scale-invariant Ledoit-Wolf diagonal shrinkage
 > **Honest Scope & Caveats (Read Before Deploying)**
 > 1. **Extreme isolated tail tokens**: While Mean KLD, P99 KLD, Same-Top-1, and PPL all improved consistently across both benchmarks at `0 bytes` delta, isolated extreme quantiles ticked up slightly (`WikiText-2 99.9% KLD: 3.67 → 4.86`; `FineWeb-Edu Max KLD: 9.09 → 9.85`).
 > 2. **Scalar K-Quants only (not vector IQ codebooks)**: `KQuant-Refine` natively targets bit-exact `block_q2_K` (`84B/256w`) and `block_q3_K` (`110B/256w`) layouts in `llama.cpp`. Vector-codebook `IQ1_*` / `IQ2_*` / `IQ3_*` grids (E8 lattice / codebook indices) are intentionally outside `KQuant-Refine` scope and are instead scheduled cleanly by `AutoKL-DP` via upstream `llama-quantize --imatrix`.
-> 3. **`AutoKL-DP` Dense vs Sparse MoE**: In prior-only mode on Dense `Qwen3.5-9B`, `AutoKL-DP` beat uniform `Q2_K` across all four metrics on FineWeb-Edu (`-0.69%` KLD, `-5.07%` P99, `+0.61pp` Top-1, `-0.23%` smaller), while trading `+3.16%` Mean KLD on WikiText-2 for lower PPL (`8.236` vs `8.313`) and lower P99/Max KLD because it protects the 248K `token_embd` (`+227 MiB`) and native `blk.32` MTP head (`+16 MiB`). On Sparse MoE (`Qwen3-30B-A3B`), the exact same prior-only DP achieves **`-30.42%` WikiText-2 KLD / `-24.82%` FineWeb-Edu KLD** at `-0.04%` smaller size.
+> 3. **`AutoKL-DP` Dense vs Sparse MoE (Statistical Significance)**: In prior-only mode on Dense `Qwen3.5-9B`, `AutoKL-DP` is **`INCONCLUSIVE`** on FineWeb-Edu Mean KLD (`-0.69%`, `-0.001782 ± 0.009398`, `z = -0.19`, 95% CI crosses 0; while nudging P99 `-5.07%`, Top-1 `+0.61pp`, and size `-0.23%`) and shows an inconclusive `+3.16%` Mean KLD regression on WikiText-2 (`+0.006325 ± 0.006110`, `z = +1.04`, 95% CI crosses 0, trading Mean KLD for lower PPL `8.236` vs `8.313` and lower P99/Max KLD while protecting the 248K `token_embd` `+227 MiB` and native `blk.32` MTP head `+16 MiB`). By contrast, genuine statistically significant KLD reductions come from **`KQuant-Refine` on Dense 9B** (`-6.64%`, `z = -2.17` on WikiText-2; `-9.65%`, `z = -2.73` on FineWeb-Edu at `0B` delta) and **`AutoKL-DP` on Sparse MoE `Qwen3-30B-A3B`** (`-30.42%`, `z = -8.93` on WikiText-2; `-24.82%`, `z = -5.58` on FineWeb-Edu at `-0.04%` smaller size).
 > 4. **Zero-rotation iron rule**: Never apply global Hadamard / online rotations before `llama-quantize --imatrix` — standard `llama.cpp` K-Quants assume axis-aligned imatrix statistics.
 
 ---
@@ -192,9 +192,11 @@ res = refine_q2_k_tensor(
 print(f"H-MSE drop: {res.mse_reduction_pct:.2f}% | bytes: {len(res.packed_bytes)}")
 ```
 
-### Reproducing the Cloud 9B Benchmark
+### Reproducing the Cloud Benchmarks & Statistical Methodology
 
-The exact end-to-end script that produced both `WikiText-2 Strict OOD` and `FineWeb-Edu Disjoint Held-Out` tables is included at [`scripts/run_cloud_9b_gate.py`](scripts/run_cloud_9b_gate.py).
+The exact end-to-end scripts that produced the `Qwen3.5-9B` (`WikiText-2 Strict OOD` + `FineWeb-Edu Disjoint Held-Out`) and `Qwen3-30B-A3B` MoE tables are included at [`scripts/run_cloud_9b_gate.py`](scripts/run_cloud_9b_gate.py) and [`scripts/run_cloud_moe_gate.py`](scripts/run_cloud_moe_gate.py).
+
+- **Aggregated vs. Per-Chunk Statistics**: The committed benchmark JSONs in [`benchmarks/`](benchmarks/README.md) store 32-chunk aggregated `mean_kld` and `se_kld` parsed from upstream `llama-perplexity --kl-divergence` (not raw per-chunk KLD arrays). Accordingly, the z-scores reported in this README are conservative **unpaired** Wald tests (`z = (μ_variant - μ_base) / sqrt(SE_variant² + SE_base²)`). Performing a paired per-chunk bootstrap requires re-running the evaluation harness with per-chunk KLD logging enabled (e.g., adding a `--dump-per-chunk` output mode to the eval harness).
 
 ---
 
